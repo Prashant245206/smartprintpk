@@ -1,0 +1,25 @@
+# Python / Windows build outputs
+__pycache__/
+*.py[cod]
+.pytest_cache/
+windows_receiver/build/
+windows_receiver/dist/
+*.exe
+*.log
+
+# Flutter / Android / iOS build outputs
+smartprint_mobile/.dart_tool/
+smartprint_mobile/.packages
+smartprint_mobile/build/
+smartprint_mobile/android/.gradle/
+smartprint_mobile/android/local.properties
+smartprint_mobile/ios/Pods/
+smartprint_mobile/ios/.symlinks/
+smartprint_mobile/ios/Flutter/Flutter.framework
+smartprint_mobile/ios/Flutter/Flutter.podspec
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

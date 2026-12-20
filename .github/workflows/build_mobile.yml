@@ -1,0 +1,112 @@
+name: Build smartprintpk Mobile (Android APK & iOS)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "smartprint_mobile/**"
+      - ".github/workflows/build_mobile.yml"
+
+jobs:
+  android-apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: smartprint_mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.27.4"
+          channel: stable
+          cache: true
+
+      - name: Generate missing Android platform scaffolding (preserve custom files)
+        run: |
+          mkdir -p /tmp/sp_backup
+          cp lib/main.dart /tmp/sp_backup/main.dart
+          cp android/app/src/main/AndroidManifest.xml /tmp/sp_backup/AndroidManifest.xml
+          cp android/app/build.gradle /tmp/sp_backup/app_build.gradle
+          cp android/build.gradle /tmp/sp_backup/root_build.gradle
+          cp android/settings.gradle /tmp/sp_backup/settings.gradle
+          cp android/app/src/main/kotlin/com/smartprint/mobile/MainActivity.kt /tmp/sp_backup/MainActivity.kt
+          flutter create --org com.smartprint --project-name smartprint_mobile --platforms=android .
+          cp /tmp/sp_backup/main.dart lib/main.dart
+          rm -f test/widget_test.dart
+          cp /tmp/sp_backup/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+          cp /tmp/sp_backup/app_build.gradle android/app/build.gradle
+          cp /tmp/sp_backup/root_build.gradle android/build.gradle
+          cp /tmp/sp_backup/settings.gradle android/settings.gradle
+          mkdir -p android/app/src/main/kotlin/com/smartprint/mobile
+          cp /tmp/sp_backup/MainActivity.kt android/app/src/main/kotlin/com/smartprint/mobile/MainActivity.kt
+
+      - name: Ensure gradle.properties has AndroidX + Jetifier enabled
+        run: |
+          cat <<'EOF' > android/gradle.properties
+          org.gradle.jvmargs=-Xmx4G -XX:+HeapDumpOnOutOfMemoryError
+          android.useAndroidX=true
+          android.enableJetifier=true
+          EOF
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze & run unit tests
+        run: |
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+          flutter test
+
+      - name: Build release Android APK
+        run: flutter build apk --release
+
+      - name: Upload smartprintpk Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: smartprintpk-android-apk
+          path: smartprint_mobile/build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 30
+
+  ios-unsigned:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: smartprint_mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.27.4"
+          channel: stable
+          cache: true
+
+      - name: Generate missing iOS platform scaffolding (preserve Info.plist & Podfile)
+        run: |
+          mkdir -p /tmp/sp_ios_backup
+          cp lib/main.dart /tmp/sp_ios_backup/main.dart
+          cp ios/Runner/Info.plist /tmp/sp_ios_backup/Info.plist
+          cp ios/Podfile /tmp/sp_ios_backup/Podfile
+          flutter create --org com.smartprint --project-name smartprint_mobile --platforms=ios .
+          cp /tmp/sp_ios_backup/main.dart lib/main.dart
+          rm -f test/widget_test.dart
+          cp /tmp/sp_ios_backup/Info.plist ios/Runner/Info.plist
+          cp /tmp/sp_ios_backup/Podfile ios/Podfile
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build unsigned iOS Runner.app
+        run: flutter build ios --release --no-codesign
+
+      - name: Upload smartprintpk iOS Runner
+        uses: actions/upload-artifact@v4
+        with:
+          name: smartprintpk-ios-runner
+          path: smartprint_mobile/build/ios/iphoneos/Runner.app
+          retention-days: 30

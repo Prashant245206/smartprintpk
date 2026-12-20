@@ -1,0 +1,373 @@
+"""Remote connectivity, Windows Startup, and Firewall helpers.
+
+Supports ALL connection modes without exposing raw HTTP port 8765 to the open internet:
+1. Local LAN / Hotspot / USB tethering (direct, works offline)
+2. Tailscale private encrypted mesh VPN (auto-detected via 100.64.0.0/10 interface)
+3. Cloudflare Tunnel (`cloudflared`) — quick HTTPS tunnel or persistent named tunnel token
+4. Custom HTTPS remote URL (Tailscale Funnel, ngrok, reverse proxy, etc.)
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import logging
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Callable, Optional
+
+import psutil
+
+logger = logging.getLogger("smartprint.remote")
+
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+_TRYCF_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com", re.IGNORECASE)
+_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_RUN_VALUE_NAME = "smartprintpk"
+
+
+def detect_tailscale_ip() -> Optional[str]:
+    """Return local Tailscale IPv4 (100.64.0.0/10) if active, else None."""
+    try:
+        stats = psutil.net_if_stats()
+        addrs = psutil.net_if_addrs()
+        for iface, iface_addrs in addrs.items():
+            st = stats.get(iface)
+            if st and not st.isup:
+                continue
+            low = iface.lower()
+            for a in iface_addrs:
+                if a.family != socket.AF_INET:
+                    continue
+                try:
+                    ip = ipaddress.ip_address(a.address)
+                except ValueError:
+                    continue
+                if ip in _CGNAT_NET and ("tailscale" in low or str(ip).startswith("100.")):
+                    if "tailscale" in low:
+                        return str(ip)
+        # Secondary pass in case interface was renamed
+        for iface, iface_addrs in addrs.items():
+            st = stats.get(iface)
+            if st and not st.isup:
+                continue
+            for a in iface_addrs:
+                if a.family != socket.AF_INET:
+                    continue
+                try:
+                    ip = ipaddress.ip_address(a.address)
+                    if ip in _CGNAT_NET:
+                        return str(ip)
+                except ValueError:
+                    continue
+    except Exception:
+        pass
+    return None
+
+
+def find_cloudflared_binary() -> Optional[str]:
+    found = shutil.which("cloudflared")
+    if found:
+        return found
+    for candidate in (
+        r"C:\Program Files\cloudflared\cloudflared.exe",
+        r"C:\Program Files (x86)\cloudflared\cloudflared.exe",
+        str(Path.home() / "cloudflared.exe"),
+    ):
+        if Path(candidate).exists():
+            return candidate
+    return None
+
+
+def find_tailscale_binary() -> Optional[str]:
+    found = shutil.which("tailscale")
+    if found:
+        return found
+    for candidate in (
+        r"C:\Program Files\Tailscale\tailscale.exe",
+        r"C:\Program Files (x86)\Tailscale\tailscale.exe",
+    ):
+        if Path(candidate).exists():
+            return candidate
+    return None
+
+
+class RemoteTunnelManager:
+    """Manages optional cloudflared tunnel for encrypted internet access."""
+
+    def __init__(
+        self,
+        local_port: int,
+        custom_remote_url: Optional[str] = None,
+        cloudflare_token: Optional[str] = None,
+        on_change: Optional[Callable[[], None]] = None,
+    ) -> None:
+        self.local_port = local_port
+        self.custom_remote_url = (custom_remote_url or "").strip().rstrip("/") or None
+        self.cloudflare_token = (cloudflare_token or "").strip() or None
+        self._on_change = on_change
+        self._lock = threading.RLock()
+        self._proc: Optional[subprocess.Popen] = None
+        self._stop_event = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._live_tunnel_url: Optional[str] = None
+        self.last_error: Optional[str] = None
+        self._enabled = False
+
+    @property
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._enabled
+
+    def update_config(
+        self,
+        custom_remote_url: Optional[str] = None,
+        cloudflare_token: Optional[str] = None,
+    ) -> None:
+        with self._lock:
+            self.custom_remote_url = (custom_remote_url or "").strip().rstrip("/") or None
+            self.cloudflare_token = (cloudflare_token or "").strip() or None
+        self._notify()
+
+    def current_status(self) -> dict:
+        ts_ip = detect_tailscale_ip()
+        with self._lock:
+            if self.custom_remote_url:
+                return {
+                    "remote_url": self.custom_remote_url,
+                    "remote_active": True,
+                    "tunnel_mode": "custom",
+                    "tailscale_ip": ts_ip,
+                    "cloudflared_installed": find_cloudflared_binary() is not None,
+                    "tailscale_installed": find_tailscale_binary() is not None,
+                    "last_error": self.last_error,
+                }
+            if self._live_tunnel_url:
+                mode = "cloudflared_named" if self.cloudflare_token else "cloudflared_quick"
+                return {
+                    "remote_url": self._live_tunnel_url,
+                    "remote_active": True,
+                    "tunnel_mode": mode,
+                    "tailscale_ip": ts_ip,
+                    "cloudflared_installed": find_cloudflared_binary() is not None,
+                    "tailscale_installed": find_tailscale_binary() is not None,
+                    "last_error": self.last_error,
+                }
+            if ts_ip:
+                return {
+                    "remote_url": f"http://{ts_ip}:{self.local_port}",
+                    "remote_active": True,
+                    "tunnel_mode": "tailscale",
+                    "tailscale_ip": ts_ip,
+                    "cloudflared_installed": find_cloudflared_binary() is not None,
+                    "tailscale_installed": find_tailscale_binary() is not None,
+                    "last_error": self.last_error,
+                }
+            return {
+                "remote_url": None,
+                "remote_active": False,
+                "tunnel_mode": "none",
+                "tailscale_ip": None,
+                "cloudflared_installed": find_cloudflared_binary() is not None,
+                "tailscale_installed": find_tailscale_binary() is not None,
+                "last_error": self.last_error,
+            }
+
+    def start(self) -> tuple[bool, str]:
+        with self._lock:
+            if self._thread and self._thread.is_alive():
+                return True, "Remote tunnel already running."
+            cf_bin = find_cloudflared_binary()
+            if not cf_bin:
+                self.last_error = "cloudflared not installed (install Tailscale or cloudflared for remote internet access)."
+                return False, self.last_error
+            self._enabled = True
+            self.last_error = None
+            self._stop_event.clear()
+            self._thread = threading.Thread(
+                target=self._run_loop, args=(cf_bin,), name="smartprint-tunnel", daemon=True
+            )
+            self._thread.start()
+        self._notify()
+        return True, "Starting Cloudflare encrypted tunnel..."
+
+    def stop(self) -> None:
+        with self._lock:
+            self._enabled = False
+            self._stop_event.set()
+            proc = self._proc
+            self._proc = None
+            self._live_tunnel_url = None
+        if proc is not None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+        self._thread = None
+        self._notify()
+
+    def _run_loop(self, cf_bin: str) -> None:
+        while not self._stop_event.is_set():
+            with self._lock:
+                token = self.cloudflare_token
+            if token:
+                cmd = [cf_bin, "tunnel", "--no-autoupdate", "run", "--token", token]
+            else:
+                cmd = [
+                    cf_bin,
+                    "tunnel",
+                    "--no-autoupdate",
+                    "--url",
+                    f"http://127.0.0.1:{self.local_port}",
+                ]
+            creationflags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="ignore",
+                    creationflags=creationflags,
+                )
+                with self._lock:
+                    self._proc = proc
+                if proc.stdout:
+                    for line in proc.stdout:
+                        if self._stop_event.is_set():
+                            break
+                        m = _TRYCF_RE.search(line)
+                        if m:
+                            url = m.group(0)
+                            with self._lock:
+                                if self._live_tunnel_url != url:
+                                    self._live_tunnel_url = url
+                                    self.last_error = None
+                                    logger.info("Cloudflare tunnel active: %s", url)
+                                    self._notify()
+                proc.wait(timeout=2.0)
+            except Exception as exc:
+                with self._lock:
+                    self.last_error = str(exc)
+                logger.warning("Tunnel process exited: %s", exc)
+            finally:
+                with self._lock:
+                    self._proc = None
+                    if not self._stop_event.is_set():
+                        self._live_tunnel_url = None
+            if not self._stop_event.is_set():
+                self._notify()
+                self._stop_event.wait(5.0)
+
+    def _notify(self) -> None:
+        if self._on_change:
+            try:
+                self._on_change()
+            except Exception:
+                pass
+
+
+# ---- Windows Startup (per-user HKCU Run key — zero admin required) ----
+
+def get_startup_command() -> str:
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}"'
+    entry = Path(__file__).resolve().parent.parent / "run_receiver.py"
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    exe = pythonw if pythonw.exists() else Path(sys.executable)
+    return f'"{exe}" "{entry}"'
+
+
+def is_startup_enabled() -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, _RUN_VALUE_NAME)
+            return bool(val)
+    except Exception:
+        return False
+
+
+def set_startup_enabled(enabled: bool) -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            if enabled:
+                winreg.SetValueEx(key, _RUN_VALUE_NAME, 0, winreg.REG_SZ, get_startup_command())
+            else:
+                try:
+                    winreg.DeleteValue(key, _RUN_VALUE_NAME)
+                except FileNotFoundError:
+                    pass
+        return True
+    except Exception as exc:
+        logger.warning("Failed to update startup setting: %s", exc)
+        return False
+
+
+# ---- Windows Firewall Check & Elevated Allow Helper ----
+
+def check_firewall_rules(http_port: int = 8765, discovery_port: int = 8766) -> tuple[bool, str]:
+    """Check if SmartPrint inbound firewall rules exist (safe to call in bg thread)."""
+    if os.name != "nt":
+        return True, "OK"
+    creationflags = 0x08000000
+    try:
+        res = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                f"$r = Get-NetFirewallRule -DisplayName 'SmartPrint Receiver (TCP {http_port})' "
+                f"-ErrorAction SilentlyContinue; if ($r -and $r.Enabled -eq 'True') {{ 'OK' }} else {{ 'MISSING' }}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=6,
+            creationflags=creationflags,
+        )
+        if "OK" in (res.stdout or ""):
+            return True, "Firewall: Allowed"
+        return False, "Firewall: Not Configured"
+    except Exception:
+        return False, "Firewall: Unknown"
+
+
+def request_firewall_allow(http_port: int = 8765, discovery_port: int = 8766) -> bool:
+    """Trigger UAC-elevated PowerShell command adding LAN/Private/Public firewall rules."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+
+        cmd = (
+            f"-NoProfile -ExecutionPolicy Bypass -Command \""
+            f"Get-NetFirewallRule -DisplayName 'SmartPrint Receiver (TCP {http_port})','SmartPrint Discovery (UDP {discovery_port})' "
+            f"-ErrorAction SilentlyContinue | Remove-NetFirewallRule; "
+            f"New-NetFirewallRule -DisplayName 'SmartPrint Receiver (TCP {http_port})' -Direction Inbound -Action Allow -Protocol TCP -LocalPort {http_port} -Profile Private,Domain,Public | Out-Null; "
+            f"New-NetFirewallRule -DisplayName 'SmartPrint Discovery (UDP {discovery_port})' -Direction Inbound -Action Allow -Protocol UDP -LocalPort {discovery_port} -Profile Private,Domain,Public | Out-Null\""
+        )
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", cmd, None, 0)
+        return int(rc) > 32
+    except Exception as exc:
+        logger.warning("Failed to trigger elevated firewall setup: %s", exc)
+        return False
