@@ -27,7 +27,7 @@ dependencies:
   xml: ^6.5.0
   receive_sharing_intent: ^1.8.0
   flutter_local_notifications: ^17.2.3
-  nsd: ^3.0.1
+  nsd: ^4.0.4
   open_filex: ^4.5.0
   intl: ^0.19.0
   uuid: ^4.5.0
