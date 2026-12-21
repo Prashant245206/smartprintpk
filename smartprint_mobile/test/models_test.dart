@@ -3,6 +3,7 @@ import 'package:smartprint_mobile/models/print_job.dart';
 import 'package:smartprint_mobile/models/print_settings.dart';
 import 'package:smartprint_mobile/models/printer_info.dart';
 import 'package:smartprint_mobile/models/receiver_device.dart';
+import 'package:smartprint_mobile/services/image_tools_service.dart';
 import 'package:smartprint_mobile/services/qr_parser.dart';
 
 void main() {
@@ -127,5 +128,15 @@ void main() {
     expect(job.renderDpi, 600);
     expect(job.mediaType, 'Glossy Paper');
     expect(job.borderless, true);
+  });
+
+  test('CollageLayout supports 1, 2, 3 (Hero/Strip), 4, 6, and 9 photos per sheet', () {
+    expect(CollageLayout.single.photosPerPage, 1);
+    expect(CollageLayout.two.photosPerPage, 2);
+    expect(CollageLayout.threeHero.photosPerPage, 3);
+    expect(CollageLayout.threeStrip.photosPerPage, 3);
+    expect(CollageLayout.fourGrid.photosPerPage, 4);
+    expect(CollageLayout.sixGrid.photosPerPage, 6);
+    expect(CollageLayout.nineGrid.photosPerPage, 9);
   });
 }
