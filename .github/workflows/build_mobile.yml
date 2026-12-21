@@ -42,8 +42,11 @@ jobs:
           mkdir -p android/app/src/main/kotlin/com/smartprint/mobile
           cp /tmp/sp_backup/MainActivity.kt android/app/src/main/kotlin/com/smartprint/mobile/MainActivity.kt
 
-      - name: Ensure gradle.properties has AndroidX + Jetifier enabled
+      - name: Ensure gradle.properties & Gradle wrapper version (8.7)
         run: |
+          sed -i 's/gradle-8\.[0-3]-all\.zip/gradle-8.7-all.zip/g' android/gradle/wrapper/gradle-wrapper.properties
+          sed -i 's/gradle-8\.[0-3]-bin\.zip/gradle-8.7-bin.zip/g' android/gradle/wrapper/gradle-wrapper.properties
+          grep distributionUrl android/gradle/wrapper/gradle-wrapper.properties
           cat <<'EOF' > android/gradle.properties
           org.gradle.jvmargs=-Xmx4G -XX:+HeapDumpOnOutOfMemoryError
           android.useAndroidX=true
