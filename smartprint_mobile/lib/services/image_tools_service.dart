@@ -328,31 +328,49 @@ class ImageToolsService {
         return landscape ? pw.Row(children: children) : pw.Column(children: children);
 
       case CollageLayout.fourGrid:
-        return pw.GridView(
-          crossAxisCount: 2,
-          crossAxisSpacing: gap,
-          mainAxisSpacing: gap,
-          children: chunk.map((im) => _cell(im, pwFit)).toList(),
-        );
+        return _buildExactGrid(chunk, cols: 2, rows: 2, pwFit: pwFit, gap: gap);
 
       case CollageLayout.sixGrid:
-        return pw.GridView(
-          crossAxisCount: landscape ? 3 : 2,
-          crossAxisSpacing: gap,
-          mainAxisSpacing: gap,
-          children: chunk.map((im) => _cell(im, pwFit)).toList(),
+        return _buildExactGrid(
+          chunk,
+          cols: landscape ? 3 : 2,
+          rows: landscape ? 2 : 3,
+          pwFit: pwFit,
+          gap: gap,
         );
 
       case CollageLayout.nineGrid:
-        return pw.GridView(
-          crossAxisCount: 3,
-          crossAxisSpacing: gap,
-          mainAxisSpacing: gap,
-          children: chunk.map((im) => _cell(im, pwFit)).toList(),
-        );
+        return _buildExactGrid(chunk, cols: 3, rows: 3, pwFit: pwFit, gap: gap);
 
       case CollageLayout.single:
         return pw.Center(child: _cell(chunk.first, pwFit));
     }
+  }
+
+  /// Exact Row/Column grid so cells fill the full A4/A5/Letter sheet evenly
+  /// with ZERO square-aspect distortion or clipped bottom rows.
+  pw.Widget _buildExactGrid(
+    List<pw.MemoryImage> chunk, {
+    required int cols,
+    required int rows,
+    required pw.BoxFit pwFit,
+    required double gap,
+  }) {
+    final rowWidgets = <pw.Widget>[];
+    for (var r = 0; r < rows; r++) {
+      if (r > 0 && gap > 0) rowWidgets.add(pw.SizedBox(height: gap));
+      final cellWidgets = <pw.Widget>[];
+      for (var c = 0; c < cols; c++) {
+        if (c > 0 && gap > 0) cellWidgets.add(pw.SizedBox(width: gap));
+        final idx = r * cols + c;
+        cellWidgets.add(
+          pw.Expanded(
+            child: idx < chunk.length ? _cell(chunk[idx], pwFit) : pw.Container(),
+          ),
+        );
+      }
+      rowWidgets.add(pw.Expanded(child: pw.Row(children: cellWidgets)));
+    }
+    return pw.Column(children: rowWidgets);
   }
 }

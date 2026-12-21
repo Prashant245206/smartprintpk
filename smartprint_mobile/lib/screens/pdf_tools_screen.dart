@@ -6,9 +6,19 @@ import 'package:provider/provider.dart';
 
 import '../providers/app_state.dart';
 import '../services/pdf_tools_service.dart';
+import 'aadhaar_card_screen.dart';
+import 'document_scanner_screen.dart';
 import 'image_tools_screen.dart';
 import 'print_settings_screen.dart';
 
+/// Complete ClearScanner-style Tools Suite (100% on-device):
+/// - Document Scanner (Camera/Gallery -> Magic Color / B&W Crisp -> Multi-page PDF)
+/// - Aadhaar / ID Card Both-Side Print (auto-crop, brightness/contrast, 1/2/4 sets)
+/// - Multiple Images -> PDF
+/// - Merge PDFs
+/// - Split / Reorder / Rotate / Remove Pages
+/// - Compress PDF (High / Balanced / Small)
+/// - Photo Collage Studio (1/2/3/4/6/9 exact grid)
 class PdfToolsScreen extends StatefulWidget {
   const PdfToolsScreen({super.key});
 
@@ -39,7 +49,7 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
       setState(() {
         _activePdf = f;
         _pages = thumbs;
-        _status = 'Loaded ${thumbs.length} pages. Tap to toggle, drag to reorder.';
+        _status = 'Loaded ${thumbs.length} pages. Tap checkbox to keep/remove, drag to reorder.';
       });
     } catch (e) {
       setState(() => _status = 'Error: $e');
@@ -79,18 +89,46 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
     }
   }
 
-  Future<void> _compressPdf() async {
-    final target = _activePdf;
-    if (target == null) {
-      await _loadPdf();
-      return;
-    }
+  Future<void> _compressPdfDialog() async {
+    final res = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['pdf'],
+    );
+    if (res == null || res.files.single.path == null) return;
+    final target = File(res.files.single.path!);
+
+    if (!mounted) return;
+    final level = await showDialog<String>(
+      context: context,
+      builder: (_) => SimpleDialog(
+        title: const Text('Choose Compression Level'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 'high'),
+            child: const Text('Light (150 DPI • crisp text & photos)'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 'balanced'),
+            child: const Text('Balanced (110 DPI • recommended)'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 'small'),
+            child: const Text('Maximum (85 DPI • smallest file size)'),
+          ),
+        ],
+      ),
+    );
+    if (level == null) return;
+
+    final dpi = level == 'high' ? 150.0 : level == 'small' ? 85.0 : 110.0;
+    final jpgQ = level == 'high' ? 75 : level == 'small' ? 42 : 55;
+
     setState(() {
       _busy = true;
       _status = 'Compressing PDF on-device...';
     });
     try {
-      final out = await _service.compressPdf(target, dpi: 110, jpegQuality: 55);
+      final out = await _service.compressPdf(target, dpi: dpi, jpegQuality: jpgQ);
       final doc = await context.read<AppState>().registerGeneratedPdf(out, 'compressed.pdf');
       setState(() => _status = 'Compressed PDF ready (${doc.formattedSize}).');
       if (mounted) {
@@ -135,54 +173,92 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('PDF & Image Tools'),
+        title: const Text('Scanner & PDF Tools', style: TextStyle(fontWeight: FontWeight.bold)),
       ),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
         children: [
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
+          // ClearScanner-style Tools Grid
+          GridView.count(
+            crossAxisCount: 2,
+            crossAxisSpacing: 10,
+            mainAxisSpacing: 10,
+            childAspectRatio: 1.48,
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
             children: [
-              FilledButton.icon(
-                onPressed: _busy ? null : _loadPdf,
-                icon: const Icon(Icons.picture_as_pdf),
-                label: const Text('Open PDF'),
+              _ToolCard(
+                icon: Icons.badge_rounded,
+                title: 'Aadhaar / ID Card',
+                subtitle: 'Both sides on 1 page',
+                color: const Color(0xFF0EA5E9),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const AadhaarCardScreen()),
+                ),
               ),
-              FilledButton.tonalIcon(
-                onPressed: _busy ? null : _mergePdfs,
-                icon: const Icon(Icons.merge_type),
-                label: const Text('Merge PDFs'),
+              _ToolCard(
+                icon: Icons.document_scanner_rounded,
+                title: 'Scan Document',
+                subtitle: 'Camera + Magic Color',
+                color: const Color(0xFF7C3AED),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const DocumentScannerScreen()),
+                ),
               ),
-              FilledButton.tonalIcon(
-                onPressed: _busy ? null : _compressPdf,
-                icon: const Icon(Icons.compress),
-                label: const Text('Compress PDF'),
+              _ToolCard(
+                icon: Icons.merge_type_rounded,
+                title: 'Merge PDFs',
+                subtitle: 'Combine 2+ PDF files',
+                color: const Color(0xFF2563EB),
+                onTap: _busy ? null : _mergePdfs,
               ),
-              FilledButton.tonalIcon(
-                onPressed: () => Navigator.of(context).push(
+              _ToolCard(
+                icon: Icons.edit_document,
+                title: 'Edit / Split PDF',
+                subtitle: 'Rotate, reorder & remove',
+                color: const Color(0xFF10B981),
+                onTap: _busy ? null : _loadPdf,
+              ),
+              _ToolCard(
+                icon: Icons.compress_rounded,
+                title: 'Compress PDF',
+                subtitle: 'Shrink file size fast',
+                color: const Color(0xFFF59E0B),
+                onTap: _busy ? null : _compressPdfDialog,
+              ),
+              _ToolCard(
+                icon: Icons.grid_view_rounded,
+                title: 'Photo Collage',
+                subtitle: '2, 3, 4, 6, 9 per sheet',
+                color: const Color(0xFFEC4899),
+                onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(builder: (_) => const ImageToolsScreen()),
                 ),
-                icon: const Icon(Icons.photo_library),
-                label: const Text('Image → PDF Tool'),
               ),
             ],
           ),
+
           if (_busy) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: 14),
             const LinearProgressIndicator(),
           ],
           if (_status != null) ...[
             const SizedBox(height: 10),
-            Text(_status!, style: Theme.of(context).textTheme.bodySmall),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text(_status!, style: Theme.of(context).textTheme.bodySmall),
+              ),
+            ),
           ],
-          const SizedBox(height: 16),
+
           if (_pages.isNotEmpty) ...[
+            const SizedBox(height: 16),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(
-                  'Pages (${_pages.where((p) => p.selected).length}/${_pages.length} selected)',
+                  'Pages (${_pages.where((p) => p.selected).length}/${_pages.length} kept)',
                   style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
                 FilledButton.icon(
@@ -239,24 +315,66 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
                 );
               },
             ),
-          ] else ...[
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: const [
-                    Text('On-Device Processing', style: TextStyle(fontWeight: FontWeight.bold)),
-                    SizedBox(height: 6),
-                    Text(
-                      'All PDF operations (preview, rotate, reorder, remove pages, split, merge, compress, and image-to-PDF) run locally on your phone so the Windows receiver stays ultra-fast and lightweight.',
-                    ),
-                  ],
-                ),
-              ),
-            ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+class _ToolCard extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final Color color;
+  final VoidCallback? onTap;
+
+  const _ToolCard({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.color,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: color.withOpacity(0.16),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(icon, color: color, size: 22),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+              ),
+              Text(
+                subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

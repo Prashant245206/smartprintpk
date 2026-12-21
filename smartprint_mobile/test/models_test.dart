@@ -5,6 +5,7 @@ import 'package:smartprint_mobile/models/printer_info.dart';
 import 'package:smartprint_mobile/models/receiver_device.dart';
 import 'package:smartprint_mobile/services/image_tools_service.dart';
 import 'package:smartprint_mobile/services/qr_parser.dart';
+import 'package:smartprint_mobile/services/scanner_service.dart';
 
 void main() {
   test('PrintSettings clamps cleanly to HP LaserJet M1005 capabilities', () {
@@ -138,5 +139,13 @@ void main() {
     expect(CollageLayout.fourGrid.photosPerPage, 4);
     expect(CollageLayout.sixGrid.photosPerPage, 6);
     expect(CollageLayout.nineGrid.photosPerPage, 9);
+  });
+
+  test('ScannerService defines exact CR80 / Aadhaar card aspect ratio', () {
+    expect(kIdCardWidthMm, 85.6);
+    expect(kIdCardHeightMm, 54.0);
+    expect(kIdCardAspect, closeTo(1.585, 0.005));
+    expect(ScanFilterMode.values.length, 4);
+    expect(IdCardLayout.values.length, 5);
   });
 }

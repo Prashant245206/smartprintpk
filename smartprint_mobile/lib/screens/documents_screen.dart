@@ -33,7 +33,7 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Documents'),
+        title: const Text('Quick Print', style: TextStyle(fontWeight: FontWeight.bold)),
         actions: [
           IconButton(
             tooltip: 'Favorites only',

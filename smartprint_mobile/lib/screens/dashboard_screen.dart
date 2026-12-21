@@ -5,7 +5,8 @@ import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/job_card.dart';
 import '../widgets/status_badge.dart';
-import 'image_tools_screen.dart';
+import 'aadhaar_card_screen.dart';
+import 'document_scanner_screen.dart';
 import 'print_settings_screen.dart';
 import 'qr_scanner_screen.dart';
 
@@ -175,15 +176,24 @@ class DashboardScreen extends StatelessWidget {
             ),
             const SizedBox(height: 16),
 
-            // 4-Tile Quick Actions Grid
+            // 4-Tile Quick Actions Grid (with Hero Aadhaar / ID Card Print!)
             GridView.count(
               crossAxisCount: 2,
               crossAxisSpacing: 10,
               mainAxisSpacing: 10,
-              childAspectRatio: 2.05,
+              childAspectRatio: 1.92,
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
               children: [
+                _QuickTile(
+                  icon: Icons.badge_rounded,
+                  label: 'Aadhaar / ID Print',
+                  subtitle: 'Front & Back • 1 page',
+                  color: const Color(0xFF0EA5E9),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const AadhaarCardScreen()),
+                  ),
+                ),
                 _QuickTile(
                   icon: Icons.flash_on_rounded,
                   label: 'Quick Print',
@@ -201,20 +211,13 @@ class DashboardScreen extends StatelessWidget {
                   },
                 ),
                 _QuickTile(
-                  icon: Icons.grid_view_rounded,
-                  label: 'Photo Collage',
-                  subtitle: '2, 3, 4, 6, 9 per sheet',
-                  color: const Color(0xFF0EA5E9),
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const ImageToolsScreen()),
-                  ),
-                ),
-                _QuickTile(
-                  icon: Icons.picture_as_pdf_rounded,
-                  label: 'PDF Tools',
-                  subtitle: 'Merge, split & rotate',
+                  icon: Icons.document_scanner_rounded,
+                  label: 'Scan to PDF',
+                  subtitle: 'ClearScanner filters',
                   color: const Color(0xFF7C3AED),
-                  onTap: () => onNavigate(2),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const DocumentScannerScreen()),
+                  ),
                 ),
                 _QuickTile(
                   icon: Icons.qr_code_scanner_rounded,
