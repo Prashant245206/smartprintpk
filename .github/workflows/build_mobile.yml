@@ -3,9 +3,17 @@ name: Build smartprintpk Mobile (Android APK & iOS)
 on:
   workflow_dispatch:
   push:
+    branches:
+      - main
     paths:
       - "smartprint_mobile/**"
       - ".github/workflows/build_mobile.yml"
+  release:
+    types:
+      - published
+
+permissions:
+  contents: write
 
 jobs:
   android-apk:
@@ -77,6 +85,17 @@ jobs:
           name: smartprintpk-android-apk
           path: smartprint_mobile/build/app/outputs/flutter-apk/app-release.apk
           retention-days: 30
+
+      - name: Prepare smartprintpk.apk for GitHub Release
+        if: github.event_name == 'release'
+        shell: bash
+        run: cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/smartprintpk.apk
+
+      - name: Attach APK to GitHub Release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: smartprint_mobile/build/app/outputs/flutter-apk/smartprintpk.apk
 
   ios-unsigned:
     runs-on: macos-latest
