@@ -59,7 +59,13 @@ jobs:
           flutter test
 
       - name: Build release Android APK
-        run: flutter build apk --release
+        run: |
+          set -o pipefail
+          flutter build apk --release 2>&1 | tee /tmp/android_build.log || {
+            ERR=$(tail -n 45 /tmp/android_build.log | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=Android Build Error::${ERR}"
+            exit 1
+          }
 
       - name: Upload smartprintpk Android APK
         uses: actions/upload-artifact@v4
@@ -99,7 +105,13 @@ jobs:
         run: flutter pub get
 
       - name: Build unsigned iOS Runner.app
-        run: flutter build ios --release --no-codesign
+        run: |
+          set -o pipefail
+          flutter build ios --release --no-codesign 2>&1 | tee /tmp/ios_build.log || {
+            ERR=$(tail -n 45 /tmp/ios_build.log | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=iOS Build Error::${ERR}"
+            exit 1
+          }
 
       - name: Upload smartprintpk iOS Runner
         uses: actions/upload-artifact@v4
