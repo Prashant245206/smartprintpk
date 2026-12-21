@@ -51,6 +51,7 @@ jobs:
           org.gradle.jvmargs=-Xmx4G -XX:+HeapDumpOnOutOfMemoryError
           android.useAndroidX=true
           android.enableJetifier=true
+          kotlin.jvm.target.validation.mode=warning
           EOF
 
       - name: Install dependencies
