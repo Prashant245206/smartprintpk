@@ -15,26 +15,48 @@ class QueueScreen extends StatelessWidget {
       length: 3,
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('Print Queue & History'),
+          title: const Text('Print Jobs'),
           actions: [
             IconButton(
-              icon: const Icon(Icons.refresh),
+              tooltip: 'Refresh job status',
+              icon: const Icon(Icons.refresh_rounded),
               onPressed: () => state.refreshConnectionAndJobs(),
             ),
           ],
           bottom: TabBar(
             tabs: [
               Tab(text: 'Active (${state.pendingJobs.length})'),
-              Tab(text: 'Done (${state.completedJobs.length})'),
+              Tab(text: 'Completed (${state.completedJobs.length})'),
               Tab(text: 'Failed (${state.failedJobs.length})'),
             ],
           ),
         ),
         body: TabBarView(
           children: [
-            _buildList(context, state, state.pendingJobs, emptyMsg: 'No active or waiting jobs.'),
-            _buildList(context, state, state.completedJobs, emptyMsg: 'No completed jobs yet.'),
-            _buildList(context, state, state.failedJobs, emptyMsg: 'No failed or cancelled jobs.'),
+            _buildList(
+              context,
+              state,
+              state.pendingJobs,
+              icon: Icons.hourglass_empty_rounded,
+              title: 'All clear',
+              emptyMsg: 'No sending, queued, or printing jobs right now.',
+            ),
+            _buildList(
+              context,
+              state,
+              state.completedJobs,
+              icon: Icons.check_circle_outline_rounded,
+              title: 'No completed jobs yet',
+              emptyMsg: 'Finished print jobs and timestamps will appear here.',
+            ),
+            _buildList(
+              context,
+              state,
+              state.failedJobs,
+              icon: Icons.error_outline_rounded,
+              title: 'No failed jobs',
+              emptyMsg: 'Cancelled or failed print jobs with retry options appear here.',
+            ),
           ],
         ),
       ),
@@ -45,10 +67,30 @@ class QueueScreen extends StatelessWidget {
     BuildContext context,
     AppState state,
     List<PrintJob> jobs, {
+    required IconData icon,
+    required String title,
     required String emptyMsg,
   }) {
     if (jobs.isEmpty) {
-      return Center(child: Text(emptyMsg, style: Theme.of(context).textTheme.bodyMedium));
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 48, color: Theme.of(context).colorScheme.outline),
+              const SizedBox(height: 10),
+              Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+              const SizedBox(height: 4),
+              Text(
+                emptyMsg,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+          ),
+        ),
+      );
     }
     return RefreshIndicator(
       onRefresh: () => state.refreshConnectionAndJobs(),
@@ -60,7 +102,9 @@ class QueueScreen extends StatelessWidget {
           return JobCard(
             job: j,
             onCancel: j.isActive ? () => state.cancelJob(j) : null,
-            onRetry: (j.isFailed || j.isCancelled || j.isQueuedOffline) ? () => state.retryJob(j) : null,
+            onRetry: (j.isFailed || j.isCancelled || j.isQueuedOffline)
+                ? () => state.retryJob(j)
+                : null,
           );
         },
       ),

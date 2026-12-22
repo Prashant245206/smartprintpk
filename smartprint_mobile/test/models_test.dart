@@ -141,11 +141,11 @@ void main() {
     expect(CollageLayout.nineGrid.photosPerPage, 9);
   });
 
-  test('ScannerService defines exact CR80 / Aadhaar card aspect ratio', () {
+  test('ScannerService defines exact CR80 / Aadhaar card aspect ratio and expanded filters', () {
     expect(kIdCardWidthMm, 85.6);
     expect(kIdCardHeightMm, 54.0);
     expect(kIdCardAspect, closeTo(1.585, 0.005));
-    expect(ScanFilterMode.values.length, 4);
-    expect(IdCardLayout.values.length, 5);
+    expect(ScanFilterMode.values.length, 7);
+    expect(IdCardLayout.values.length, 6);
   });
 }

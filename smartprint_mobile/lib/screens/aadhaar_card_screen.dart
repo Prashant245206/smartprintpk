@@ -1,14 +1,25 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:pdf/pdf.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/app_state.dart';
 import '../services/scanner_service.dart';
 import '../theme/app_theme.dart';
+import 'perspective_crop_screen.dart';
 import 'print_settings_screen.dart';
+import 'smart_camera_screen.dart';
 
+/// Advanced Aadhaar & ID Card Printing Workflow (100% Local & Privacy-First).
+/// - Import Front, Back, or both together (camera or gallery), replace independently
+/// - Automatic card-boundary detection + 4-corner perspective correction
+/// - Manual 4-corner crop fallback preserving QR codes, photos, and text
+/// - Default horizontal Side-by-Side equal CR80 dimensions (85.6 × 54.0 mm)
+/// - A4, A5, Custom mm paper; Portrait/Landscape; Actual Size / Fit / Custom scale
+/// - Zero external uploads, zero logging of card contents
 class AadhaarCardScreen extends StatefulWidget {
   const AadhaarCardScreen({super.key});
 
@@ -19,40 +30,151 @@ class AadhaarCardScreen extends StatefulWidget {
 class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
   final _picker = ImagePicker();
   final _scanner = ScannerService();
+  final _customWCtrl = TextEditingController(text: '210');
+  final _customHCtrl = TextEditingController(text: '297');
 
   File? _frontFile;
   File? _backFile;
-  ScanFilterMode _filter = ScanFilterMode.magicColor;
+  bool _frontAutoCropped = false;
+  bool _backAutoCropped = false;
+
+  ScanFilterMode _filter = ScanFilterMode.autoEnhance;
   IdCardLayout _layout = IdCardLayout.sideBySide;
-  double _brightness = 0.0; // -50..50
-  double _contrast = 1.1; // 0.5..2.0
-  double _cardScale = 1.0; // 0.85..1.15
-  bool _autoCropCard = true;
+  String _paperSize = 'A4'; // A4 | A5 | Custom
+  bool _landscape = false;
+  String _scaleMode = 'actual'; // actual | fit | custom
+  double _cardScale = 1.0;
+  double _marginMm = 10.0;
+  double _gapMm = 8.0;
+  double _customOffsetXMm = 10.0;
+  double _customOffsetYMm = 20.0;
+  bool _grayscalePrint = false;
+  double _brightness = 0.0;
+  double _contrast = 1.05;
+  bool _autoDetectOnImport = true;
   bool _showBorder = true;
   bool _busy = false;
+  String? _statusMsg;
 
-  Future<void> _pickSide(bool isFront, ImageSource source) async {
-    final picked = await _picker.pickImage(source: source, imageQuality: 96);
-    if (picked == null) return;
-    setState(() {
-      if (isFront) {
-        _frontFile = File(picked.path);
-      } else {
-        _backFile = File(picked.path);
-      }
-    });
+  @override
+  void dispose() {
+    _customWCtrl.dispose();
+    _customHCtrl.dispose();
+    super.dispose();
   }
 
-  Future<void> _cropSide(bool isFront) async {
+  Future<File> _maybeAutoWarp(File raw, bool isFront) async {
+    if (!_autoDetectOnImport) return raw;
+    try {
+      final quad = await _scanner.detectQuad(raw, preferCardAspect: true);
+      if (!quad.isFullFrame && quad.confidence >= 0.42) {
+        final warped = await _scanner.warpAndSave(
+          raw,
+          quad,
+          maxDimension: 2000,
+          forcedAspect: kIdCardAspect,
+        );
+        if (isFront) {
+          _frontAutoCropped = true;
+        } else {
+          _backAutoCropped = true;
+        }
+        return warped;
+      }
+    } catch (_) {}
+    if (isFront) {
+      _frontAutoCropped = false;
+    } else {
+      _backAutoCropped = false;
+    }
+    return raw;
+  }
+
+  Future<void> _pickSide(bool isFront, {required bool useCamera}) async {
+    File? chosen;
+    if (useCamera) {
+      final res = await Navigator.of(context).push<List<File>>(
+        MaterialPageRoute(
+          builder: (_) => SmartCameraScreen(
+            singleShot: true,
+            cardAspectGuide: true,
+            overlayLabel: isFront ? 'Align Aadhaar FRONT inside frame' : 'Align Aadhaar BACK inside frame',
+          ),
+        ),
+      );
+      if (res != null && res.isNotEmpty) chosen = res.first;
+    } else {
+      final picked = await _picker.pickImage(source: ImageSource.gallery, imageQuality: 96);
+      if (picked != null) chosen = File(picked.path);
+    }
+    if (chosen == null || !mounted) return;
+
+    setState(() {
+      _busy = true;
+      _statusMsg = 'Detecting card edges locally...';
+    });
+    try {
+      final processed = await _maybeAutoWarp(chosen, isFront);
+      if (mounted) {
+        setState(() {
+          if (isFront) {
+            _frontFile = processed;
+          } else {
+            _backFile = processed;
+          }
+          _statusMsg = null;
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _pickBothTogether() async {
+    final picked = await _picker.pickMultiImage(imageQuality: 96);
+    if (picked.isEmpty || !mounted) return;
+    setState(() {
+      _busy = true;
+      _statusMsg = 'Processing card boundaries locally...';
+    });
+    try {
+      final f = await _maybeAutoWarp(File(picked.first.path), true);
+      File? b;
+      if (picked.length >= 2) {
+        b = await _maybeAutoWarp(File(picked[1].path), false);
+      }
+      if (mounted) {
+        setState(() {
+          _frontFile = f;
+          if (b != null) _backFile = b;
+          _statusMsg = null;
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _manualCropSide(bool isFront) async {
     final target = isFront ? _frontFile : _backFile;
     if (target == null) return;
-    final cropped = await _scanner.cropForIdCard(target);
-    if (cropped != null) {
+    final cropped = await Navigator.of(context).push<File>(
+      MaterialPageRoute(
+        builder: (_) => PerspectiveCropScreen(
+          imageFile: target,
+          title: isFront ? 'Crop Front Card' : 'Crop Back Card',
+          preferCardAspect: true,
+        ),
+      ),
+    );
+    if (cropped != null && mounted) {
       setState(() {
         if (isFront) {
           _frontFile = cropped;
+          _frontAutoCropped = true;
         } else {
           _backFile = cropped;
+          _backAutoCropped = true;
         }
       });
     }
@@ -63,42 +185,70 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
       final tmp = _frontFile;
       _frontFile = _backFile;
       _backFile = tmp;
+      final tc = _frontAutoCropped;
+      _frontAutoCropped = _backAutoCropped;
+      _backAutoCropped = tc;
     });
   }
 
-  void _resetAdjustments() {
+  Future<void> _clearCardFiles() async {
     setState(() {
-      _brightness = 0.0;
-      _contrast = 1.1;
-      _cardScale = 1.0;
-      _filter = ScanFilterMode.magicColor;
-      _autoCropCard = true;
-      _showBorder = true;
+      _frontFile = null;
+      _backFile = null;
+      _frontAutoCropped = false;
+      _backAutoCropped = false;
     });
+    await context.read<AppState>().clearTemporaryFiles();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Cleared card images from temporary storage.')),
+      );
+    }
   }
 
-  /// Fast 60 FPS GPU preview color matrix matching the isolate export filter.
+  PdfPageFormat _selectedBaseFormat() {
+    if (_paperSize == 'A5') return PdfPageFormat.a5;
+    if (_paperSize == 'Custom') {
+      final w = (double.tryParse(_customWCtrl.text.trim()) ?? 210).clamp(100.0, 420.0);
+      final h = (double.tryParse(_customHCtrl.text.trim()) ?? 297).clamp(100.0, 594.0);
+      return PdfPageFormat(w * PdfPageFormat.mm, h * PdfPageFormat.mm);
+    }
+    return PdfPageFormat.a4;
+  }
+
   List<double> _previewColorMatrix() {
     double effB = _brightness;
     double effC = _contrast;
-    bool gray = false;
+    bool gray = _grayscalePrint;
 
     switch (_filter) {
       case ScanFilterMode.original:
         break;
+      case ScanFilterMode.autoEnhance:
+        effB += 6.0;
+        effC *= 1.12;
+        break;
       case ScanFilterMode.magicColor:
-        effB += 12.0;
-        effC *= 1.25;
+        effB += 10.0;
+        effC *= 1.22;
         break;
       case ScanFilterMode.grayscale:
         effB += 6.0;
-        effC *= 1.15;
+        effC *= 1.14;
         gray = true;
         break;
       case ScanFilterMode.bwCrisp:
-        effB += 12.0;
-        effC *= 1.55;
+        effB += 10.0;
+        effC *= 1.5;
         gray = true;
+        break;
+      case ScanFilterMode.highContrast:
+        effB += 4.0;
+        effC *= 1.38;
+        break;
+      case ScanFilterMode.shadowReduction:
+        effB += 10.0;
+        effC *= 1.1;
         break;
     }
 
@@ -125,26 +275,39 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
   Future<void> _generateAndPrint() async {
     if (_frontFile == null || _backFile == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please upload both Front and Back sides of the Aadhaar / ID card.')),
+        const SnackBar(content: Text('Please upload both Front and Back images.')),
       );
       return;
     }
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _statusMsg = 'Arranging both sides locally at exact ratio...';
+    });
     try {
+      final effScale = _scaleMode == 'custom' ? _cardScale : 1.0;
       final pdfFile = await _scanner.buildAadhaarPdf(
         frontFile: _frontFile!,
         backFile: _backFile!,
         filter: _filter,
         brightness: _brightness,
         contrast: _contrast,
-        autoCropCard: _autoCropCard,
+        autoCropCard: false, // already cropped/warped accurately without clipping QR
         layout: _layout,
         showBorder: _showBorder,
-        cardScale: _cardScale,
+        cardScale: effScale,
+        baseFormat: _selectedBaseFormat(),
+        landscape: _landscape,
+        marginMm: _marginMm,
+        gapMm: _gapMm,
+        customOffsetXMm: _customOffsetXMm,
+        customOffsetYMm: _customOffsetYMm,
+        forceGrayscale: _grayscalePrint,
+        fitToPage: _scaleMode == 'fit',
       );
       final doc = await context.read<AppState>().registerGeneratedPdf(
             pdfFile,
-            'aadhaar_both_sides.pdf',
+            'aadhaar_id_print.pdf',
+            category: 'aadhaar',
           );
       if (mounted) {
         Navigator.of(context).push(
@@ -154,103 +317,156 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to generate ID card PDF: $e')),
+          SnackBar(content: Text('Failed to prepare Aadhaar PDF: $e')),
         );
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _statusMsg = null;
+        });
+      }
     }
   }
 
   Widget _cardPreviewBox(File? file, String placeholder, double w, double h) {
-    final content = file == null
-        ? Container(
-            width: w,
-            height: h,
-            color: const Color(0xFFE2E8F0),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.credit_card_outlined, size: h * 0.34, color: Colors.blueGrey.shade400),
-                const SizedBox(height: 2),
-                Text(
-                  placeholder,
-                  style: TextStyle(fontSize: 9, color: Colors.blueGrey.shade600, fontWeight: FontWeight.w600),
-                ),
-              ],
-            ),
-          )
-        : ColorFiltered(
-            colorFilter: ColorFilter.matrix(_previewColorMatrix()),
-            child: SizedBox(
-              width: w,
-              height: h,
-              child: Image.file(file, fit: BoxFit.cover),
-            ),
-          );
-
     return Container(
+      width: w,
+      height: h,
       decoration: _showBorder
           ? BoxDecoration(
-              border: Border.all(color: Colors.grey.shade500, width: 0.8),
+              border: Border.all(color: Colors.grey.shade500, width: 0.7),
+              color: Colors.white,
             )
-          : null,
-      child: content,
+          : const BoxDecoration(color: Colors.white),
+      child: file == null
+          ? Container(
+              color: const Color(0xFFE2E8F0),
+              child: Center(
+                child: Text(
+                  placeholder,
+                  style: TextStyle(
+                    fontSize: math.max(7.0, h * 0.16),
+                    color: Colors.blueGrey.shade600,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            )
+          : ColorFiltered(
+              colorFilter: ColorFilter.matrix(_previewColorMatrix()),
+              child: Image.file(file, fit: BoxFit.contain),
+            ),
     );
   }
 
-  Widget _buildA4Preview() {
-    // Scaled A4 (210x297mm -> 210x297 logical px * 0.92)
-    const sheetW = 200.0;
-    const sheetH = 282.0;
-    final mmPx = (sheetW / 210.0) * _cardScale;
-    final cw = kIdCardWidthMm * mmPx;
-    final ch = kIdCardHeightMm * mmPx;
+  Widget _buildSheetPreview() {
+    final baseFmt = _selectedBaseFormat();
+    final pageFmt = _landscape ? baseFmt.landscape : baseFmt.portrait;
+    final pageWMm = pageFmt.width / PdfPageFormat.mm;
+    final pageHMm = pageFmt.height / PdfPageFormat.mm;
 
-    Widget layoutWidget;
+    const maxPreviewW = 280.0;
+    const maxPreviewH = 220.0;
+    final aspect = pageWMm / math.max(1.0, pageHMm);
+    double sheetW = maxPreviewW;
+    double sheetH = sheetW / aspect;
+    if (sheetH > maxPreviewH) {
+      sheetH = maxPreviewH;
+      sheetW = sheetH * aspect;
+    }
+
+    final mmToPx = sheetW / pageWMm;
+    final padPx = _marginMm * mmToPx;
+    final gapPx = _gapMm * mmToPx;
+    final availW = math.max(20.0, sheetW - padPx * 2);
+    final availH = math.max(20.0, sheetH - padPx * 2);
+
+    final effScale = _scaleMode == 'custom' ? _cardScale : 1.0;
+    double cw = kIdCardWidthMm * mmToPx * effScale;
+    double ch = kIdCardHeightMm * mmToPx * effScale;
+
+    final pairHorizontal = _layout != IdCardLayout.stackedCenter;
+    if (pairHorizontal && (cw * 2 + gapPx > availW || _scaleMode == 'fit')) {
+      final maxW = math.max(10.0, (availW - gapPx) * 0.5);
+      if (_scaleMode == 'fit' || maxW < cw) {
+        final s = maxW / cw;
+        cw *= s;
+        ch = cw / kIdCardAspect;
+      }
+    } else if (!pairHorizontal && (ch * 2 + gapPx > availH || _scaleMode == 'fit')) {
+      final s = math.min((availH - gapPx) * 0.5 / ch, availW / cw);
+      if (_scaleMode == 'fit' || s < 1.0) {
+        cw *= s;
+        ch = cw / kIdCardAspect;
+      }
+    }
+
+    Widget content;
     switch (_layout) {
-      case IdCardLayout.stackedCenter:
-        layoutWidget = Center(
-          child: Column(
+      case IdCardLayout.sideBySide:
+        content = Center(
+          child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               _cardPreviewBox(_frontFile, 'FRONT', cw, ch),
-              const SizedBox(height: 10),
+              SizedBox(width: gapPx),
               _cardPreviewBox(_backFile, 'BACK', cw, ch),
             ],
           ),
         );
         break;
-      case IdCardLayout.sideBySide:
-        layoutWidget = Center(
-          child: Row(
+      case IdCardLayout.stackedCenter:
+        content = Center(
+          child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               _cardPreviewBox(_frontFile, 'FRONT', cw, ch),
-              const SizedBox(width: 6),
+              SizedBox(height: gapPx),
               _cardPreviewBox(_backFile, 'BACK', cw, ch),
             ],
           ),
         );
         break;
       case IdCardLayout.stackedTop:
-        layoutWidget = Align(
+        content = Align(
           alignment: Alignment.topCenter,
           child: Padding(
-            padding: const EdgeInsets.only(top: 14),
+            padding: const EdgeInsets.only(top: 6),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 _cardPreviewBox(_frontFile, 'FRONT', cw, ch),
-                const SizedBox(width: 6),
+                SizedBox(width: gapPx),
                 _cardPreviewBox(_backFile, 'BACK', cw, ch),
               ],
             ),
           ),
         );
         break;
+      case IdCardLayout.customPosition:
+        final ox = (_customOffsetXMm * mmToPx).clamp(0.0, math.max(0.0, availW - (cw * 2 + gapPx)));
+        final oy = (_customOffsetYMm * mmToPx).clamp(0.0, math.max(0.0, availH - ch));
+        content = Stack(
+          children: [
+            Positioned(
+              left: ox,
+              top: oy,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _cardPreviewBox(_frontFile, 'FRONT', cw, ch),
+                  SizedBox(width: gapPx),
+                  _cardPreviewBox(_backFile, 'BACK', cw, ch),
+                ],
+              ),
+            ),
+          ],
+        );
+        break;
       case IdCardLayout.multi2Sets:
-        layoutWidget = Center(
+        content = Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -258,16 +474,16 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   _cardPreviewBox(_frontFile, 'FRONT', cw, ch),
-                  const SizedBox(width: 6),
+                  SizedBox(width: gapPx),
                   _cardPreviewBox(_backFile, 'BACK', cw, ch),
                 ],
               ),
-              const SizedBox(height: 12),
+              SizedBox(height: math.max(gapPx, 8)),
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   _cardPreviewBox(_frontFile, 'FRONT', cw, ch),
-                  const SizedBox(width: 6),
+                  SizedBox(width: gapPx),
                   _cardPreviewBox(_backFile, 'BACK', cw, ch),
                 ],
               ),
@@ -276,20 +492,21 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
         );
         break;
       case IdCardLayout.multi4Sets:
-        final sw = cw * 0.94;
-        final sh = ch * 0.94;
-        layoutWidget = Center(
+        final maxCellH = math.max(8.0, (availH - gapPx * 3) / 4.0);
+        final sw = math.min(cw * 0.96, maxCellH * kIdCardAspect);
+        final sh = sw / kIdCardAspect;
+        content = Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: List.generate(
               4,
               (i) => Padding(
-                padding: EdgeInsets.only(bottom: i < 3 ? 6 : 0),
+                padding: EdgeInsets.only(bottom: i < 3 ? gapPx : 0),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     _cardPreviewBox(_frontFile, 'FRONT', sw, sh),
-                    const SizedBox(width: 5),
+                    SizedBox(width: gapPx),
                     _cardPreviewBox(_backFile, 'BACK', sw, sh),
                   ],
                 ),
@@ -300,33 +517,32 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
         break;
     }
 
-    return Container(
-      width: sheetW,
-      height: sheetH,
-      padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(6),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.28),
-            blurRadius: 14,
-            offset: const Offset(0, 6),
-          ),
-        ],
+    return Center(
+      child: Container(
+        width: sheetW,
+        height: sheetH,
+        padding: EdgeInsets.all(padPx),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(5),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withOpacity(0.2),
+              blurRadius: 14,
+              offset: const Offset(0, 6),
+            ),
+          ],
+        ),
+        child: content,
       ),
-      child: layoutWidget,
     );
   }
 
-  Widget _uploadSideCard(bool isFront) {
+  Widget _sideCard(bool isFront) {
     final file = isFront ? _frontFile : _backFile;
-    final label = isFront ? 'Front Side' : 'Back Side';
-
+    final auto = isFront ? _frontAutoCropped : _backAutoCropped;
     return Expanded(
       child: Card(
-        margin: EdgeInsets.zero,
-        clipBehavior: Clip.antiAlias,
         child: Padding(
           padding: const EdgeInsets.all(10),
           child: Column(
@@ -334,9 +550,16 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(label, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                  Text(
+                    isFront ? 'Front Side' : 'Back Side',
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                  ),
                   if (file != null)
-                    const Icon(Icons.check_circle, size: 16, color: AppTheme.success),
+                    Icon(
+                      auto ? Icons.verified_rounded : Icons.check_circle_rounded,
+                      size: 16,
+                      color: AppTheme.success,
+                    ),
                 ],
               ),
               const SizedBox(height: 8),
@@ -350,18 +573,16 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
                           child: Column(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              Icon(Icons.credit_card, size: 28, color: Colors.blueGrey.shade400),
-                              const SizedBox(height: 4),
-                              Text(
-                                'Tap Camera or Gallery',
-                                style: TextStyle(fontSize: 10, color: Colors.blueGrey.shade400),
-                              ),
+                              Icon(Icons.credit_card_outlined,
+                                  size: 26, color: Theme.of(context).colorScheme.outline),
+                              const SizedBox(height: 2),
+                              Text('85.6 × 54 mm', style: Theme.of(context).textTheme.bodySmall),
                             ],
                           ),
                         )
                       : ColorFiltered(
                           colorFilter: ColorFilter.matrix(_previewColorMatrix()),
-                          child: Image.file(file, fit: BoxFit.cover),
+                          child: Image.file(file, fit: BoxFit.contain),
                         ),
                 ),
               ),
@@ -372,20 +593,20 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
                   IconButton.filledTonal(
                     tooltip: 'Camera',
                     visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.camera_alt, size: 18),
-                    onPressed: () => _pickSide(isFront, ImageSource.camera),
+                    icon: const Icon(Icons.camera_alt_rounded, size: 17),
+                    onPressed: _busy ? null : () => _pickSide(isFront, useCamera: true),
                   ),
                   IconButton.filledTonal(
                     tooltip: 'Gallery',
                     visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.photo_library, size: 18),
-                    onPressed: () => _pickSide(isFront, ImageSource.gallery),
+                    icon: const Icon(Icons.photo_library_rounded, size: 17),
+                    onPressed: _busy ? null : () => _pickSide(isFront, useCamera: false),
                   ),
                   IconButton.filledTonal(
-                    tooltip: 'Manual Crop',
+                    tooltip: 'Manual 4-corner crop',
                     visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.crop, size: 18),
-                    onPressed: file != null ? () => _cropSide(isFront) : null,
+                    icon: const Icon(Icons.crop_free_rounded, size: 17),
+                    onPressed: file != null && !_busy ? () => _manualCropSide(isFront) : null,
                   ),
                 ],
               ),
@@ -399,28 +620,53 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
   @override
   Widget build(BuildContext context) {
     final ready = _frontFile != null && _backFile != null;
+    final theme = Theme.of(context);
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Aadhaar / ID Card Print', style: TextStyle(fontWeight: FontWeight.bold)),
+        title: const Text('Aadhaar Print'),
         actions: [
           if (ready)
             IconButton(
               tooltip: 'Swap Front & Back',
-              icon: const Icon(Icons.swap_horiz),
+              icon: const Icon(Icons.swap_horiz_rounded),
               onPressed: _swapSides,
             ),
-          IconButton(
-            tooltip: 'Reset filters',
-            icon: const Icon(Icons.restart_alt),
-            onPressed: _resetAdjustments,
-          ),
+          if (_frontFile != null || _backFile != null)
+            IconButton(
+              tooltip: 'Clear images',
+              icon: const Icon(Icons.delete_sweep_outlined),
+              onPressed: _clearCardFiles,
+            ),
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
+        padding: const EdgeInsets.fromLTRB(16, 6, 16, 30),
         children: [
-          // Live A4 Sheet Preview
+          // Privacy notice (compact, calm)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: AppTheme.success.withOpacity(0.1),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppTheme.success.withOpacity(0.28)),
+            ),
+            child: const Row(
+              children: [
+                Icon(Icons.shield_outlined, size: 16, color: AppTheme.success),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '100% local processing — Aadhaar images never leave your phone or enter logs.',
+                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // Live Sheet Preview Card
           Card(
             child: Padding(
               padding: const EdgeInsets.all(14),
@@ -429,154 +675,236 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text('Live A4 Preview', style: TextStyle(fontWeight: FontWeight.w700)),
+                      const Text('Live Print Preview', style: TextStyle(fontWeight: FontWeight.w700)),
                       Text(
-                        'Actual ID Size (85.6 × 54 mm)',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11),
+                        '$_paperSize • ${_landscape ? "Landscape" : "Portrait"} • CR80 Ratio',
+                        style: theme.textTheme.bodySmall?.copyWith(fontSize: 11),
                       ),
                     ],
                   ),
                   const SizedBox(height: 12),
-                  _buildA4Preview(),
+                  _buildSheetPreview(),
                 ],
               ),
             ),
           ),
           const SizedBox(height: 12),
 
-          // Upload Front & Back Side Cards
+          if (_busy) ...[
+            const LinearProgressIndicator(),
+            if (_statusMsg != null) ...[
+              const SizedBox(height: 6),
+              Text(_statusMsg!, style: theme.textTheme.bodySmall, textAlign: TextAlign.center),
+            ],
+            const SizedBox(height: 10),
+          ],
+
+          // Step 1: Import Front & Back
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text('1. Upload Front & Back', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
+              TextButton.icon(
+                onPressed: _busy ? null : _pickBothTogether,
+                icon: const Icon(Icons.collections_rounded, size: 16),
+                label: const Text('Pick Both'),
+              ),
+            ],
+          ),
           Row(
             children: [
-              _uploadSideCard(true),
+              _sideCard(true),
               const SizedBox(width: 10),
-              _uploadSideCard(false),
+              _sideCard(false),
             ],
           ),
           const SizedBox(height: 14),
 
-          // Layout Picker
-          const Text('Page Arrangement', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+          // Step 2: Layout Arrangement
+          const Text('2. Layout', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
           const SizedBox(height: 8),
           Wrap(
             spacing: 8,
             runSpacing: 6,
             children: IdCardLayout.values
-                .map(
-                  (l) => ChoiceChip(
-                    label: Text(l.label),
-                    selected: _layout == l,
-                    onSelected: (_) => setState(() => _layout = l),
-                  ),
-                )
+                .map((l) => ChoiceChip(
+                      label: Text(l.label),
+                      selected: _layout == l,
+                      onSelected: (_) => setState(() => _layout = l),
+                    ))
                 .toList(),
           ),
           const SizedBox(height: 14),
 
-          // Filter Presets (ClearScanner style)
-          const Text('Scan Filter', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: ScanFilterMode.values
-                .map(
-                  (f) => ChoiceChip(
-                    label: Text(f.label),
-                    selected: _filter == f,
-                    onSelected: (_) => setState(() => _filter = f),
-                  ),
-                )
-                .toList(),
-          ),
-          const SizedBox(height: 12),
-
-          // Brightness, Contrast, Auto-Crop & Size Card
+          // Step 3: Paper & Adjustments (uncongested ExpansionTile)
           Card(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                children: [
+            child: ExpansionTile(
+              initiallyExpanded: false,
+              title: const Text('3. Paper, Scaling & Enhancement',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+              subtitle: Text(
+                '$_paperSize • ${_filter.label} • ${_grayscalePrint ? "Grayscale" : "Color"}',
+                style: theme.textTheme.bodySmall,
+              ),
+              childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        value: _paperSize,
+                        decoration: const InputDecoration(labelText: 'Paper Size'),
+                        items: const ['A4', 'A5', 'Custom']
+                            .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                            .toList(),
+                        onChanged: (v) {
+                          if (v != null) setState(() => _paperSize = v);
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        value: _scaleMode,
+                        decoration: const InputDecoration(labelText: 'Sizing'),
+                        items: const [
+                          DropdownMenuItem(value: 'actual', child: Text('Actual Size')),
+                          DropdownMenuItem(value: 'fit', child: Text('Fit Page')),
+                          DropdownMenuItem(value: 'custom', child: Text('Custom %')),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) setState(() => _scaleMode = v);
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+                if (_paperSize == 'Custom') ...[
+                  const SizedBox(height: 10),
                   Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text('Brightness', style: TextStyle(fontWeight: FontWeight.w600)),
-                      Text('${_brightness >= 0 ? "+" : ""}${_brightness.round()}'),
+                      Expanded(
+                        child: TextField(
+                          controller: _customWCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(labelText: 'Width (mm)'),
+                          onChanged: (_) => setState(() {}),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextField(
+                          controller: _customHCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(labelText: 'Height (mm)'),
+                          onChanged: (_) => setState(() {}),
+                        ),
+                      ),
                     ],
-                  ),
-                  Slider(
-                    min: -50,
-                    max: 50,
-                    divisions: 100,
-                    value: _brightness,
-                    onChanged: (v) => setState(() => _brightness = v),
-                  ),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text('Contrast', style: TextStyle(fontWeight: FontWeight.w600)),
-                      Text('${_contrast.toStringAsFixed(2)}×'),
-                    ],
-                  ),
-                  Slider(
-                    min: 0.6,
-                    max: 2.0,
-                    divisions: 28,
-                    value: _contrast,
-                    onChanged: (v) => setState(() => _contrast = v),
-                  ),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text('Card Size', style: TextStyle(fontWeight: FontWeight.w600)),
-                      Text('${(_cardScale * 100).round()}%'),
-                    ],
-                  ),
-                  Slider(
-                    min: 0.85,
-                    max: 1.15,
-                    divisions: 12,
-                    value: _cardScale,
-                    onChanged: (v) => setState(() => _cardScale = v),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    title: const Text('Auto-crop & align to ID card ratio'),
-                    subtitle: const Text('Trims background borders & auto-rotates sideways cards'),
-                    value: _autoCropCard,
-                    onChanged: (v) => setState(() => _autoCropCard = v),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    title: const Text('Show thin cut outline border'),
-                    value: _showBorder,
-                    onChanged: (v) => setState(() => _showBorder = v),
                   ),
                 ],
-              ),
+                const SizedBox(height: 10),
+                if (_scaleMode == 'custom') ...[
+                  _sliderRow('Card Scale', _cardScale, 0.85, 1.25, (v) => setState(() => _cardScale = v),
+                      '${(_cardScale * 100).round()}%'),
+                ],
+                _sliderRow('Margin', _marginMm, 0, 25, (v) => setState(() => _marginMm = v),
+                    '${_marginMm.round()} mm'),
+                _sliderRow('Spacing', _gapMm, 2, 24, (v) => setState(() => _gapMm = v),
+                    '${_gapMm.round()} mm'),
+                if (_layout == IdCardLayout.customPosition) ...[
+                  _sliderRow('Offset X', _customOffsetXMm, 0, 80,
+                      (v) => setState(() => _customOffsetXMm = v), '${_customOffsetXMm.round()} mm'),
+                  _sliderRow('Offset Y', _customOffsetYMm, 0, 200,
+                      (v) => setState(() => _customOffsetYMm = v), '${_customOffsetYMm.round()} mm'),
+                ],
+                const SizedBox(height: 6),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: ScanFilterMode.values
+                        .map((f) => ChoiceChip(
+                              label: Text(f.label, style: const TextStyle(fontSize: 12)),
+                              selected: _filter == f,
+                              onSelected: (_) => setState(() => _filter = f),
+                            ))
+                        .toList(),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                _sliderRow('Brightness', _brightness, -40, 40,
+                    (v) => setState(() => _brightness = v),
+                    '${_brightness >= 0 ? "+" : ""}${_brightness.round()}'),
+                _sliderRow('Contrast', _contrast, 0.7, 1.8,
+                    (v) => setState(() => _contrast = v), '${_contrast.toStringAsFixed(2)}×'),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: const Text('Landscape orientation'),
+                  value: _landscape,
+                  onChanged: (v) => setState(() => _landscape = v),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: const Text('Grayscale output'),
+                  value: _grayscalePrint,
+                  onChanged: (v) => setState(() => _grayscalePrint = v),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: const Text('Auto-detect card edges on import'),
+                  value: _autoDetectOnImport,
+                  onChanged: (v) => setState(() => _autoDetectOnImport = v),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: const Text('Show thin cut outline border'),
+                  value: _showBorder,
+                  onChanged: (v) => setState(() => _showBorder = v),
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: 16),
-
-          if (_busy) ...[
-            const LinearProgressIndicator(),
-            const SizedBox(height: 10),
-          ],
+          const SizedBox(height: 18),
 
           FilledButton.icon(
-            style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 16),
-            ),
-            onPressed: _busy ? null : _generateAndPrint,
-            icon: const Icon(Icons.print),
+            style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 16)),
+            onPressed: _busy || !ready ? null : _generateAndPrint,
+            icon: const Icon(Icons.print_rounded),
             label: Text(
-              _busy ? 'Arranging & Enhancing Both Sides...' : 'Print Both Sides on 1 Page',
+              _busy ? 'Preparing Print PDF...' : 'Preview & Print Both Sides',
               style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
             ),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _sliderRow(
+    String label,
+    double value,
+    double min,
+    double max,
+    ValueChanged<double> onChanged,
+    String display,
+  ) {
+    return Column(
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(label, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+            Text(display, style: const TextStyle(fontSize: 12)),
+          ],
+        ),
+        Slider(value: value.clamp(min, max), min: min, max: max, onChanged: onChanged),
+      ],
     );
   }
 }

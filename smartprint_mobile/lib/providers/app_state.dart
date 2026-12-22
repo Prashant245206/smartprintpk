@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart' show ThemeMode;
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:uuid/uuid.dart';
 
@@ -47,6 +49,7 @@ class AppState extends ChangeNotifier {
   List<PrintJob> printHistory = [];
   List<PrintPreset> presets = [];
   PrintSettings currentSettings = const PrintSettings();
+  ThemeMode themeMode = ThemeMode.system;
 
   Timer? _pollTimer;
   StreamSubscription? _shareSub;
@@ -70,6 +73,12 @@ class AppState extends ChangeNotifier {
     printHistory = await storage.loadHistory();
     presets = await storage.loadPresets();
     currentSettings = await storage.loadLastSettings();
+    final savedTheme = await storage.loadThemeMode();
+    themeMode = savedTheme == 'light'
+        ? ThemeMode.light
+        : savedTheme == 'dark'
+            ? ThemeMode.dark
+            : ThemeMode.system;
     notifyListeners();
 
     _listenForSharedFiles();
@@ -450,7 +459,11 @@ class AppState extends ChangeNotifier {
     return added;
   }
 
-  Future<DocumentItem> registerGeneratedPdf(File pdfFile, String displayName) async {
+  Future<DocumentItem> registerGeneratedPdf(
+    File pdfFile,
+    String displayName, {
+    String category = 'pdf_tool',
+  }) async {
     final stat = await pdfFile.stat();
     final item = DocumentItem(
       id: _uuid.v4().substring(0, 10),
@@ -459,11 +472,73 @@ class AppState extends ChangeNotifier {
       extension: 'pdf',
       sizeBytes: stat.size,
       addedAt: DateTime.now(),
+      category: category,
     );
     documents.insert(0, item);
     await storage.saveDocuments(documents);
     notifyListeners();
     return item;
+  }
+
+  Future<DocumentItem> registerGeneratedImage(
+    File imgFile,
+    String displayName, {
+    String category = 'scanned',
+  }) async {
+    final stat = await imgFile.stat();
+    final ext = p.extension(displayName).replaceFirst('.', '').toLowerCase();
+    final safeExt = ext.isEmpty ? 'jpg' : ext;
+    final item = DocumentItem(
+      id: _uuid.v4().substring(0, 10),
+      name: displayName.contains('.') ? displayName : '$displayName.$safeExt',
+      path: imgFile.path,
+      extension: safeExt,
+      sizeBytes: stat.size,
+      addedAt: DateTime.now(),
+      category: category,
+    );
+    documents.insert(0, item);
+    await storage.saveDocuments(documents);
+    notifyListeners();
+    return item;
+  }
+
+  Future<void> setThemeMode(ThemeMode mode) async {
+    themeMode = mode;
+    final val = mode == ThemeMode.light
+        ? 'light'
+        : mode == ThemeMode.dark
+            ? 'dark'
+            : 'system';
+    await storage.saveThemeMode(val);
+    notifyListeners();
+  }
+
+  Future<int> clearTemporaryFiles() async {
+    int deleted = 0;
+    try {
+      final tmp = await getTemporaryDirectory();
+      if (await tmp.exists()) {
+        await for (final entity in tmp.list()) {
+          try {
+            if (entity is File) {
+              await entity.delete();
+              deleted++;
+            } else if (entity is Directory && entity.path.contains('smartprint')) {
+              await entity.delete(recursive: true);
+              deleted++;
+            }
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+    return deleted;
+  }
+
+  Future<void> clearCompletedHistory() async {
+    printHistory.removeWhere((j) => j.isCompleted);
+    await storage.saveHistory(printHistory);
+    notifyListeners();
   }
 
   Future<void> toggleFavoriteDoc(DocumentItem doc) async {

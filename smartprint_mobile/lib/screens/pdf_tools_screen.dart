@@ -9,6 +9,7 @@ import '../services/pdf_tools_service.dart';
 import 'aadhaar_card_screen.dart';
 import 'document_scanner_screen.dart';
 import 'image_tools_screen.dart';
+import 'photo_studio_screen.dart';
 import 'print_settings_screen.dart';
 
 /// Complete ClearScanner-style Tools Suite (100% on-device):
@@ -225,6 +226,15 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
                 subtitle: 'Shrink file size fast',
                 color: const Color(0xFFF59E0B),
                 onTap: _busy ? null : _compressPdfDialog,
+              ),
+              _ToolCard(
+                icon: Icons.portrait_rounded,
+                title: 'Photo Studio',
+                subtitle: 'Passport, AI BG & sheets',
+                color: const Color(0xFFDB2777),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const PhotoStudioScreen()),
+                ),
               ),
               _ToolCard(
                 icon: Icons.grid_view_rounded,

@@ -15,6 +15,7 @@ class StorageService {
   static const _keyHistory = 'print_history_v1';
   static const _keyPresets = 'print_presets_v1';
   static const _keyLastSettings = 'last_settings_v1';
+  static const _keyThemeMode = 'theme_mode_v1';
   static const _keyTokenPrefix = 'receiver_token_';
 
   final FlutterSecureStorage _secure = const FlutterSecureStorage();
@@ -195,5 +196,17 @@ class StorageService {
   Future<void> saveLastSettings(PrintSettings settings) async {
     final prefs = await _getPrefs();
     await prefs.setString(_keyLastSettings, jsonEncode(settings.toJson()));
+  }
+
+  // ---- Appearance (light | dark | system) ----
+
+  Future<String> loadThemeMode() async {
+    final prefs = await _getPrefs();
+    return prefs.getString(_keyThemeMode) ?? 'system';
+  }
+
+  Future<void> saveThemeMode(String mode) async {
+    final prefs = await _getPrefs();
+    await prefs.setString(_keyThemeMode, mode);
   }
 }

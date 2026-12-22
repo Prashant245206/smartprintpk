@@ -1,10 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
-import 'connectivity_screen.dart';
+import '../providers/app_state.dart';
 import 'dashboard_screen.dart';
 import 'documents_screen.dart';
-import 'pdf_tools_screen.dart';
 import 'queue_screen.dart';
+import 'settings_screen.dart';
 
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
@@ -16,16 +17,17 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
 
-  void _jumpTo(int i) => setState(() => _index = i);
+  void _jumpTo(int i) => setState(() => _index = i.clamp(0, 3));
 
   @override
   Widget build(BuildContext context) {
+    final pendingCount = context.select<AppState, int>((s) => s.pendingJobs.length);
+
     final screens = [
       DashboardScreen(onNavigate: _jumpTo),
       const DocumentsScreen(),
-      const PdfToolsScreen(),
       const QueueScreen(),
-      const ConnectivityScreen(),
+      const SettingsScreen(),
     ];
 
     return Scaffold(
@@ -33,31 +35,36 @@ class _HomeShellState extends State<HomeShell> {
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
         onDestinationSelected: _jumpTo,
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.dashboard_outlined),
-            selectedIcon: Icon(Icons.dashboard),
+        destinations: [
+          const NavigationDestination(
+            icon: Icon(Icons.home_outlined),
+            selectedIcon: Icon(Icons.home_rounded),
             label: 'Home',
           ),
-          NavigationDestination(
-            icon: Icon(Icons.flash_on_outlined),
-            selectedIcon: Icon(Icons.flash_on),
-            label: 'Quick Print',
+          const NavigationDestination(
+            icon: Icon(Icons.folder_outlined),
+            selectedIcon: Icon(Icons.folder_rounded),
+            label: 'Documents',
           ),
           NavigationDestination(
-            icon: Icon(Icons.picture_as_pdf_outlined),
-            selectedIcon: Icon(Icons.picture_as_pdf),
-            label: 'Tools',
+            icon: pendingCount > 0
+                ? Badge(
+                    label: Text('$pendingCount'),
+                    child: const Icon(Icons.print_outlined),
+                  )
+                : const Icon(Icons.print_outlined),
+            selectedIcon: pendingCount > 0
+                ? Badge(
+                    label: Text('$pendingCount'),
+                    child: const Icon(Icons.print_rounded),
+                  )
+                : const Icon(Icons.print_rounded),
+            label: 'Print Jobs',
           ),
-          NavigationDestination(
-            icon: Icon(Icons.print_outlined),
-            selectedIcon: Icon(Icons.print),
-            label: 'Queue',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.wifi_outlined),
-            selectedIcon: Icon(Icons.wifi),
-            label: 'Connect',
+          const NavigationDestination(
+            icon: Icon(Icons.settings_outlined),
+            selectedIcon: Icon(Icons.settings_rounded),
+            label: 'Settings',
           ),
         ],
       ),

@@ -1,0 +1,137 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:smartprint_mobile/models/document_item.dart';
+import 'package:smartprint_mobile/models/printer_info.dart';
+import 'package:smartprint_mobile/services/cv_engine.dart';
+import 'package:smartprint_mobile/services/photo_studio_service.dart';
+
+void main() {
+  test('CvEngine computeHomography maps destination rectangle corners to source quad accurately', () {
+    const dst = [
+      NormPoint(0, 0),
+      NormPoint(400, 0),
+      NormPoint(400, 250),
+      NormPoint(0, 250),
+    ];
+    const src = [
+      NormPoint(40, 30),
+      NormPoint(480, 50),
+      NormPoint(460, 320),
+      NormPoint(20, 290),
+    ];
+    final h = CvEngine.computeHomography(dstPts: dst, srcPts: src);
+    expect(h, isNotNull);
+
+    for (int i = 0; i < 4; i++) {
+      final x = dst[i].x;
+      final y = dst[i].y;
+      final d = h![6] * x + h[7] * y + h[8];
+      final u = (h[0] * x + h[1] * y + h[2]) / d;
+      final v = (h[3] * x + h[4] * y + h[5]) / d;
+      expect(u, closeTo(src[i].x, 1e-4));
+      expect(v, closeTo(src[i].y, 1e-4));
+    }
+  });
+
+  test('DocumentQuad normalizes scrambled corner ordering to TL, TR, BR, BL', () {
+    const scrambled = DocumentQuad(
+      tl: NormPoint(0.9, 0.9),
+      tr: NormPoint(0.1, 0.85),
+      br: NormPoint(0.12, 0.1),
+      bl: NormPoint(0.88, 0.12),
+    );
+    final ordered = scrambled.normalizedOrder();
+    expect(ordered.tl.x, closeTo(0.12, 0.001));
+    expect(ordered.tl.y, closeTo(0.1, 0.001));
+    expect(ordered.tr.x, closeTo(0.88, 0.001));
+    expect(ordered.br.x, closeTo(0.9, 0.001));
+    expect(ordered.bl.x, closeTo(0.1, 0.001));
+    expect(ordered.area, greaterThan(0.5));
+  });
+
+  test('PhotoStudioService packs 35x45mm photos at EXACT physical dimensions without shrinking', () {
+    for (final copies in [2, 4, 6, 8, 10, 12, 16, 20]) {
+      final plan = PhotoStudioService.computeSheetLayout(
+        paperWidthMm: 101.6, // 4 in
+        paperHeightMm: 152.4, // 6 in
+        photoWidthMm: 35.0,
+        photoHeightMm: 45.0,
+        copies: copies,
+        marginMm: 4.0,
+        spacingMm: 2.0,
+        autoOrientation: true,
+      );
+      expect(plan.fitsOnPaper, isTrue);
+      expect(plan.maxPerSheet, greaterThanOrEqualTo(6));
+      final placedTotal = plan.sheets.fold<int>(0, (acc, s) => acc + s.length);
+      expect(placedTotal, copies);
+      for (final sheet in plan.sheets) {
+        for (final rect in sheet) {
+          expect(rect.widthMm, 35.0);
+          expect(rect.heightMm, 45.0);
+          expect(rect.xMm, greaterThanOrEqualTo(0.0));
+          expect(rect.yMm, greaterThanOrEqualTo(0.0));
+          expect(rect.xMm + rect.widthMm, lessThanOrEqualTo(plan.paperWidthMm + 0.01));
+          expect(rect.yMm + rect.heightMm, lessThanOrEqualTo(plan.paperHeightMm + 0.01));
+        }
+      }
+    }
+  });
+
+  test('PhotoStudioService flags oversized photo instead of silently shrinking', () {
+    final plan = PhotoStudioService.computeSheetLayout(
+      paperWidthMm: 101.6,
+      paperHeightMm: 152.4,
+      photoWidthMm: 180.0,
+      photoHeightMm: 200.0,
+      copies: 2,
+    );
+    expect(plan.fitsOnPaper, isFalse);
+    expect(plan.totalSheets, 0);
+  });
+
+  test('PhotoFinishOption maps to real driver media names', () {
+    const media = [
+      MediaTypeInfo(name: 'Plain Paper', id: 1),
+      MediaTypeInfo(name: 'Premium Glossy Photo', id: 3),
+      MediaTypeInfo(name: 'Photo Matte', id: 5),
+    ];
+    expect(PhotoFinishOption.glossy.matchDriverMedia(media), 'Premium Glossy Photo');
+    expect(PhotoFinishOption.matte.matchDriverMedia(media), 'Photo Matte');
+    expect(PhotoFinishOption.semiGloss.matchDriverMedia(media), isNull);
+  });
+
+  test('PhotoEditHistory supports non-destructive undo, redo, and reset', () {
+    final hist = PhotoEditHistory();
+    expect(hist.canUndo, isFalse);
+    hist.push(hist.current.copyWith(brightness: 15));
+    hist.push(hist.current.copyWith(contrast: 20));
+    expect(hist.canUndo, isTrue);
+    expect(hist.current.brightness, 15);
+    expect(hist.current.contrast, 20);
+
+    final u = hist.undo();
+    expect(u.brightness, 15);
+    expect(u.contrast, 0);
+    expect(hist.canRedo, isTrue);
+
+    final r = hist.redo();
+    expect(r.contrast, 20);
+
+    final res = hist.reset();
+    expect(res.hasEnhancements, isFalse);
+    expect(hist.canUndo, isTrue);
+  });
+
+  test('DocumentItem infers category cleanly for backward-compatible saved docs', () {
+    final legacy = DocumentItem.fromJson({
+      'id': 'd1',
+      'name': 'aadhaar_both_sides.pdf',
+      'path': '/tmp/a.pdf',
+      'extension': 'pdf',
+      'size_bytes': 2048,
+      'added_at': '2026-01-01T00:00:00.000',
+    });
+    expect(legacy.category, 'aadhaar');
+    expect(legacy.categoryLabel, 'ID Card');
+  });
+}

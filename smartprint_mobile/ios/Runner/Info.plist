@@ -35,6 +35,8 @@
     </array>
     <key>NSPhotoLibraryUsageDescription</key>
     <string>Select photos to preview, crop, arrange, and convert to PDF for printing.</string>
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>Save exported scans and studio photos to your photo library when you choose to save them.</string>
     <key>NSCameraUsageDescription</key>
     <string>Scan the smartprintpk pairing QR code on Windows or capture documents and photos directly for printing.</string>
     <key>LSSupportsOpeningDocumentsInPlace</key>
