@@ -74,19 +74,38 @@ class _PhotoSheetPreviewScreenState extends State<PhotoSheetPreviewScreen> {
         category: 'photo_studio',
       );
 
-      // Apply matched real printer driver media type if supported (never faked with filters)
+      // Match exact sheet dimensions to printer driver paper name + orientation + actual physical scale
       final caps = state.selectedPrinter?.capabilities;
       if (caps != null) {
+        final targetShort = math.min(widget.plan.paperWidthMm, widget.plan.paperHeightMm);
+        final targetLong = math.max(widget.plan.paperWidthMm, widget.plan.paperHeightMm);
+        String? matchedPaper;
+        for (final ps in caps.paperSizes) {
+          if (ps.widthMm != null && ps.heightMm != null) {
+            final psShort = math.min(ps.widthMm!, ps.heightMm!);
+            final psLong = math.max(ps.widthMm!, ps.heightMm!);
+            if ((psShort - targetShort).abs() <= 6.0 && (psLong - targetLong).abs() <= 6.0) {
+              matchedPaper = ps.name;
+              break;
+            }
+          }
+        }
         final matchedMedia = widget.finish.matchDriverMedia(caps.mediaTypes);
         final supports600 = caps.maxDpi >= 600;
         final desiredDpi = _selectedDpi == 600 && supports600 ? 600 : 300;
+        final isPhotoPaper = targetShort < 140; // e.g., 4x6 or 5x7
         await state.updateSettings(
           state.currentSettings.copyWith(
+            paperSize: matchedPaper ?? state.currentSettings.paperSize,
+            orientation: widget.plan.landscape ? 'landscape' : 'portrait',
             mediaType: matchedMedia ?? state.currentSettings.mediaType,
-            quality: caps.qualityModes.contains('photo') ? 'photo' : state.currentSettings.quality,
+            quality: caps.qualityModes.contains('photo')
+                ? 'photo'
+                : (caps.qualityModes.contains('high') ? 'high' : state.currentSettings.quality),
             colorMode: caps.supportsColor ? 'color' : 'monochrome',
             renderDpi: desiredDpi,
-            scaling: 'actual',
+            scaling: 'actual', // Critical: preserves exact physical photo mm dimensions!
+            borderless: matchedPaper != null && isPhotoPaper && caps.supportsBorderless,
             marginMm: 0.0,
           ),
         );

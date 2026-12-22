@@ -8,6 +8,7 @@ import '../providers/app_state.dart';
 import '../services/pdf_tools_service.dart';
 import 'aadhaar_card_screen.dart';
 import 'document_scanner_screen.dart';
+import 'eaadhaar_screen.dart';
 import 'image_tools_screen.dart';
 import 'photo_studio_screen.dart';
 import 'print_settings_screen.dart';
@@ -195,6 +196,15 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
                 color: const Color(0xFF0EA5E9),
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(builder: (_) => const AadhaarCardScreen()),
+                ),
+              ),
+              _ToolCard(
+                icon: Icons.picture_as_pdf_rounded,
+                title: 'e-Aadhaar PDF Print',
+                subtitle: 'Unlock, crop & HQ print',
+                color: const Color(0xFF0D9488),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const EAadhaarScreen()),
                 ),
               ),
               _ToolCard(

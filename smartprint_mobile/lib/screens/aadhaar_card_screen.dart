@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import '../providers/app_state.dart';
 import '../services/scanner_service.dart';
 import '../theme/app_theme.dart';
+import 'eaadhaar_screen.dart';
 import 'perspective_crop_screen.dart';
 import 'print_settings_screen.dart';
 import 'smart_camera_screen.dart';
@@ -541,77 +542,97 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
   Widget _sideCard(bool isFront) {
     final file = isFront ? _frontFile : _backFile;
     final auto = isFront ? _frontAutoCropped : _backAutoCropped;
-    return Expanded(
-      child: Card(
-        child: Padding(
-          padding: const EdgeInsets.all(10),
-          child: Column(
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    isFront ? 'Front Side' : 'Back Side',
-                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-                  ),
-                  if (file != null)
-                    Icon(
-                      auto ? Icons.verified_rounded : Icons.check_circle_rounded,
-                      size: 16,
-                      color: AppTheme.success,
-                    ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              AspectRatio(
-                aspectRatio: kIdCardAspect,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: file == null
-                      ? Container(
-                          color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.credit_card_outlined,
-                                  size: 26, color: Theme.of(context).colorScheme.outline),
-                              const SizedBox(height: 2),
-                              Text('85.6 × 54 mm', style: Theme.of(context).textTheme.bodySmall),
-                            ],
-                          ),
-                        )
-                      : ColorFiltered(
-                          colorFilter: ColorFilter.matrix(_previewColorMatrix()),
-                          child: Image.file(file, fit: BoxFit.contain),
-                        ),
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Text(
+                  isFront ? 'Front Side of Aadhaar' : 'Back Side of Aadhaar',
+                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
                 ),
+                const Spacer(),
+                if (file != null)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        auto ? Icons.verified_rounded : Icons.check_circle_rounded,
+                        size: 16,
+                        color: AppTheme.success,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        auto ? 'Auto-cropped' : 'Ready',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppTheme.success,
+                        ),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            AspectRatio(
+              aspectRatio: kIdCardAspect * 1.15,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: file == null
+                    ? Container(
+                        color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(Icons.credit_card_outlined,
+                                size: 34, color: Theme.of(context).colorScheme.outline),
+                            const SizedBox(height: 6),
+                            Text(
+                              isFront
+                                  ? 'Upload Front Photo (85.6 × 54 mm)'
+                                  : 'Upload Back Photo (QR + Address)',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      )
+                    : ColorFiltered(
+                        colorFilter: ColorFilter.matrix(_previewColorMatrix()),
+                        child: Image.file(file, fit: BoxFit.contain),
+                      ),
               ),
-              const SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                children: [
-                  IconButton.filledTonal(
-                    tooltip: 'Camera',
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.camera_alt_rounded, size: 17),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.tonalIcon(
                     onPressed: _busy ? null : () => _pickSide(isFront, useCamera: true),
+                    icon: const Icon(Icons.camera_alt_rounded, size: 18),
+                    label: const Text('Camera'),
                   ),
-                  IconButton.filledTonal(
-                    tooltip: 'Gallery',
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.photo_library_rounded, size: 17),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
                     onPressed: _busy ? null : () => _pickSide(isFront, useCamera: false),
+                    icon: const Icon(Icons.photo_library_rounded, size: 18),
+                    label: const Text('Gallery'),
                   ),
-                  IconButton.filledTonal(
-                    tooltip: 'Manual 4-corner crop',
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.crop_free_rounded, size: 17),
-                    onPressed: file != null && !_busy ? () => _manualCropSide(isFront) : null,
-                  ),
-                ],
-              ),
-            ],
-          ),
+                ),
+                const SizedBox(width: 8),
+                IconButton.filledTonal(
+                  tooltip: 'Precision 4-corner crop',
+                  icon: const Icon(Icons.crop_free_rounded, size: 20),
+                  onPressed: file != null && !_busy ? () => _manualCropSide(isFront) : null,
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );
@@ -626,6 +647,13 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
       appBar: AppBar(
         title: const Text('Aadhaar Print'),
         actions: [
+          IconButton(
+            tooltip: 'Open e-Aadhaar PDF',
+            icon: const Icon(Icons.picture_as_pdf_outlined),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const EAadhaarScreen()),
+            ),
+          ),
           if (ready)
             IconButton(
               tooltip: 'Swap Front & Back',
@@ -641,32 +669,54 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 30),
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 32),
         children: [
-          // Privacy notice (compact, calm)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-            decoration: BoxDecoration(
-              color: AppTheme.success.withOpacity(0.1),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppTheme.success.withOpacity(0.28)),
-            ),
-            child: const Row(
-              children: [
-                Icon(Icons.shield_outlined, size: 16, color: AppTheme.success),
-                SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '100% local processing — Aadhaar images never leave your phone or enter logs.',
-                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
-                  ),
-                ),
-              ],
-            ),
+          // 1. LARGE SPACIOUS UPLOAD SECTION ON TOP
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text('1. Upload Aadhaar Sides',
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+              TextButton.icon(
+                onPressed: _busy ? null : _pickBothTogether,
+                icon: const Icon(Icons.collections_rounded, size: 17),
+                label: const Text('Pick Both'),
+              ),
+            ],
           ),
+          const SizedBox(height: 6),
+          _sideCard(true),
           const SizedBox(height: 12),
+          _sideCard(false),
+          const SizedBox(height: 14),
 
-          // Live Sheet Preview Card (clean, generous padding)
+          if (_busy) ...[
+            const LinearProgressIndicator(),
+            if (_statusMsg != null) ...[
+              const SizedBox(height: 6),
+              Text(_statusMsg!, style: theme.textTheme.bodySmall, textAlign: TextAlign.center),
+            ],
+            const SizedBox(height: 14),
+          ],
+
+          // 2. LAYOUT SELECTION
+          const Text('2. Arrangement Layout',
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15.5)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: IdCardLayout.values
+                .map((l) => ChoiceChip(
+                      label: Text(l.label),
+                      selected: _layout == l,
+                      onSelected: (_) => setState(() => _layout = l),
+                    ))
+                .toList(),
+          ),
+          const SizedBox(height: 16),
+
+          // 3. LIVE PREVIEW (Below Upload so screen feels clean & spacious)
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -675,7 +725,8 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text('Live Preview', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+                      const Text('3. Live Sheet Preview',
+                          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
                         decoration: BoxDecoration(
@@ -684,7 +735,8 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
                         ),
                         child: Text(
                           '$_paperSize • ${_landscape ? "Landscape" : "Portrait"}',
-                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppTheme.primary),
+                          style: const TextStyle(
+                              fontSize: 11, fontWeight: FontWeight.w700, color: AppTheme.primary),
                         ),
                       ),
                     ],
@@ -695,59 +747,13 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 16),
-
-          if (_busy) ...[
-            const LinearProgressIndicator(),
-            if (_statusMsg != null) ...[
-              const SizedBox(height: 6),
-              Text(_statusMsg!, style: theme.textTheme.bodySmall, textAlign: TextAlign.center),
-            ],
-            const SizedBox(height: 10),
-          ],
-
-          // Step 1: Import Front & Back
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text('1. Upload Front & Back', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
-              TextButton.icon(
-                onPressed: _busy ? null : _pickBothTogether,
-                icon: const Icon(Icons.collections_rounded, size: 16),
-                label: const Text('Pick Both'),
-              ),
-            ],
-          ),
-          Row(
-            children: [
-              _sideCard(true),
-              const SizedBox(width: 10),
-              _sideCard(false),
-            ],
-          ),
-          const SizedBox(height: 14),
-
-          // Step 2: Layout Arrangement
-          const Text('2. Layout', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: IdCardLayout.values
-                .map((l) => ChoiceChip(
-                      label: Text(l.label),
-                      selected: _layout == l,
-                      onSelected: (_) => setState(() => _layout = l),
-                    ))
-                .toList(),
-          ),
           const SizedBox(height: 14),
 
           // Step 3: Paper & Adjustments (uncongested ExpansionTile)
           Card(
             child: ExpansionTile(
               initiallyExpanded: false,
-              title: const Text('3. Paper, Scaling & Enhancement',
+              title: const Text('4. Paper, Scaling & Enhancement',
                   style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
               subtitle: Text(
                 '$_paperSize • ${_filter.label} • ${_grayscalePrint ? "Grayscale" : "Color"}',

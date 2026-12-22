@@ -57,7 +57,6 @@ class DocumentQuad {
       bl.x <= 0.01 &&
       bl.y >= 0.99;
 
-  /// Approximate normalized polygon area (Shoelace formula).
   double get area {
     final pts = points;
     double sum = 0.0;
@@ -85,15 +84,12 @@ class DocumentQuad {
     }
   }
 
-  /// Ensures corners are valid convex ordering: TL, TR, BR, BL.
   DocumentQuad normalizedOrder() {
     final pts = List<NormPoint>.from(points);
-    // Sum = x + y -> smallest is TL, largest is BR
     pts.sort((a, b) => (a.x + a.y).compareTo(b.x + b.y));
     final tlP = pts.first;
     final brP = pts.last;
     final rem = pts.sublist(1, 3);
-    // Diff = y - x -> smallest is TR, largest is BL
     rem.sort((a, b) => (a.y - a.x).compareTo(b.y - b.x));
     return DocumentQuad(
       tl: tlP.clamp01(),
@@ -104,7 +100,6 @@ class DocumentQuad {
     );
   }
 
-  /// Output aspect ratio implied by edge lengths in pixel space `(w, h)`.
   double estimatedAspect(double imgW, double imgH) {
     double dist(NormPoint a, NormPoint b) {
       final dx = (a.x - b.x) * imgW;
@@ -122,52 +117,82 @@ class DocumentQuad {
   }
 }
 
-/// Pure-Dart on-device Computer Vision engine for SmartScan & Aadhaar card detection.
-/// Zero cloud calls; designed to run fast inside `Isolate.run`.
+/// High-accuracy pure-Dart Computer Vision engine for SmartScan & Aadhaar cards.
+/// Uses RGB border-contrast + Sobel gradients + noise-suppressed foreground mask +
+/// trimmed straight-line edge fitting & intersection so random desk/shadow noise
+/// never pulls corners off the real document or card.
 class CvEngine {
-  /// Detects the most likely rectangular document or card quadrilateral.
-  /// Returns [DocumentQuad.fullFrame] when confidence is low so nothing is clipped.
   static DocumentQuad detectDocumentQuad(
     img.Image source, {
     bool preferCardAspect = false,
   }) {
     final baked = img.bakeOrientation(source);
-    // Downscale to fast analysis buffer (~240 px longest side)
-    const targetMax = 240;
+    const targetMax = 280;
     final scale = targetMax / math.max(baked.width, baked.height);
-    final aw = math.max(32, (baked.width * scale).round());
-    final ah = math.max(32, (baked.height * scale).round());
+    final aw = math.max(40, (baked.width * scale).round());
+    final ah = math.max(40, (baked.height * scale).round());
     final small = scale < 1.0
         ? img.copyResize(baked, width: aw, height: ah, interpolation: img.Interpolation.average)
         : baked;
 
     final w = small.width;
     final h = small.height;
+    final rBuf = Float32List(w * h);
+    final gBuf = Float32List(w * h);
+    final bBuf = Float32List(w * h);
     final lum = Float32List(w * h);
+
     for (int y = 0; y < h; y++) {
       for (int x = 0; x < w; x++) {
         final px = small.getPixel(x, y);
-        lum[y * w + x] = 0.299 * px.r + 0.587 * px.g + 0.114 * px.b;
+        final i = y * w + x;
+        rBuf[i] = px.r.toDouble();
+        gBuf[i] = px.g.toDouble();
+        bBuf[i] = px.b.toDouble();
+        lum[i] = 0.299 * rBuf[i] + 0.587 * gBuf[i] + 0.114 * bBuf[i];
       }
     }
 
-    // Estimate background color from image border ring
-    double bgSum = 0.0;
-    int bgCount = 0;
-    final ring = math.max(2, (math.min(w, h) * 0.03).round());
+    // Estimate median-like background RGB from the outer 3.5% frame ring
+    final ring = math.max(3, (math.min(w, h) * 0.035).round());
+    double sumR = 0, sumG = 0, sumB = 0;
+    int bgCnt = 0;
     for (int y = 0; y < h; y++) {
       for (int x = 0; x < w; x++) {
         if (x < ring || x >= w - ring || y < ring || y >= h - ring) {
-          bgSum += lum[y * w + x];
-          bgCount++;
+          final i = y * w + x;
+          sumR += rBuf[i];
+          sumG += gBuf[i];
+          sumB += bBuf[i];
+          bgCnt++;
         }
       }
     }
-    final bgLum = bgCount > 0 ? bgSum / bgCount : 128.0;
+    final bgR = bgCnt > 0 ? sumR / bgCnt : 128.0;
+    final bgG = bgCnt > 0 ? sumG / bgCnt : 128.0;
+    final bgB = bgCnt > 0 ? sumB / bgCnt : 128.0;
 
-    // 3x3 Sobel gradient magnitude + background contrast mask
+    // Border RGB spread (adaptive threshold handles textured wood/cloth desks!)
+    double spreadSum = 0;
+    for (int y = 0; y < h; y++) {
+      for (int x = 0; x < w; x++) {
+        if (x < ring || x >= w - ring || y < ring || y >= h - ring) {
+          final i = y * w + x;
+          final d = math.sqrt(
+            (rBuf[i] - bgR) * (rBuf[i] - bgR) +
+                (gBuf[i] - bgG) * (gBuf[i] - bgG) +
+                (bBuf[i] - bgB) * (bBuf[i] - bgB),
+          );
+          spreadSum += d;
+        }
+      }
+    }
+    final avgBgSpread = bgCnt > 0 ? spreadSum / bgCnt : 12.0;
+    final colorDistThresh = math.max(preferCardAspect ? 24.0 : 30.0, avgBgSpread * 1.9);
+
+    // 3x3 Sobel gradient on luminance
     final grad = Float32List(w * h);
-    double gradSum = 0.0;
+    double gradSum = 0;
     for (int y = 1; y < h - 1; y++) {
       for (int x = 1; x < w - 1; x++) {
         final gx = -lum[(y - 1) * w + (x - 1)] +
@@ -182,120 +207,150 @@ class CvEngine {
             lum[(y + 1) * w + (x - 1)] +
             2.0 * lum[(y + 1) * w + x] +
             lum[(y + 1) * w + (x + 1)];
-        final mag = math.sqrt(gx * gx + gy * gy);
-        grad[y * w + x] = mag;
-        gradSum += mag;
+        final m = math.sqrt(gx * gx + gy * gy);
+        grad[y * w + x] = m;
+        gradSum += m;
       }
     }
     final meanGrad = gradSum / math.max(1, (w - 2) * (h - 2));
-    final edgeThresh = preferCardAspect
-        ? math.max(36.0, meanGrad * 1.75)
-        : math.max(48.0, meanGrad * 2.15);
-    final bgDiffThresh = preferCardAspect ? 19.0 : 26.0;
+    final edgeThresh = math.max(36.0, meanGrad * 1.95);
 
-    // Find extreme foreground/edge points matching corners (TL, TR, BR, BL)
-    // Ignore extreme 1% border to avoid frame artifacts
+    // Build initial foreground mask combining RGB contrast OR strong edges inside frame
+    final rawMask = Uint8List(w * h);
     final padX = math.max(2, (w * 0.015).round());
     final padY = math.max(2, (h * 0.015).round());
-
-    double minSum = double.infinity; // TL
-    double maxSum = -double.infinity; // BR
-    double minDiff = double.infinity; // TR (y - x)
-    double maxDiff = -double.infinity; // BL (y - x)
-
-    NormPoint tl = const NormPoint(0, 0);
-    NormPoint tr = const NormPoint(1, 0);
-    NormPoint br = const NormPoint(1, 1);
-    NormPoint bl = const NormPoint(0, 1);
-    int strongHits = 0;
-
     for (int y = padY; y < h - padY; y++) {
       for (int x = padX; x < w - padX; x++) {
-        final idx = y * w + x;
-        final isEdge = grad[idx] > edgeThresh;
-        final isDistinctBg = (lum[idx] - bgLum).abs() > bgDiffThresh;
-        if (isEdge && isDistinctBg) {
-          strongHits++;
-          final nx = x / w;
-          final ny = y / h;
-          final sum = nx + ny;
-          final diff = ny - nx;
-          if (sum < minSum) {
-            minSum = sum;
-            tl = NormPoint(nx, ny);
-          }
-          if (sum > maxSum) {
-            maxSum = sum;
-            br = NormPoint(nx, ny);
-          }
-          if (diff < minDiff) {
-            minDiff = diff;
-            tr = NormPoint(nx, ny);
-          }
-          if (diff > maxDiff) {
-            maxDiff = diff;
-            bl = NormPoint(nx, ny);
-          }
+        final i = y * w + x;
+        final cDist = math.sqrt(
+          (rBuf[i] - bgR) * (rBuf[i] - bgR) +
+              (gBuf[i] - bgG) * (gBuf[i] - bgG) +
+              (bBuf[i] - bgB) * (bBuf[i] - bgB),
+        );
+        if (cDist > colorDistThresh || (grad[i] > edgeThresh && cDist > colorDistThresh * 0.55)) {
+          rawMask[i] = 1;
         }
       }
     }
 
-    // Fallback to strong edge-only pass if background matches document edge closely
-    if (strongHits < 60) {
+    // 3x3 morphological majority filter (removes isolated specks & fills tiny gaps)
+    final fg = Uint8List(w * h);
+    int fgCount = 0;
+    for (int y = 1; y < h - 1; y++) {
+      for (int x = 1; x < w - 1; x++) {
+        int s = 0;
+        for (int dy = -1; dy <= 1; dy++) {
+          for (int dx = -1; dx <= 1; dx++) {
+            s += rawMask[(y + dy) * w + (x + dx)];
+          }
+        }
+        if (s >= 5) {
+          fg[y * w + x] = 1;
+          fgCount++;
+        }
+      }
+    }
+
+    if (fgCount < (w * h * 0.10)) {
+      return DocumentQuad.fullFrame;
+    }
+
+    // Collect top, bottom, left, right envelope boundary points for line fitting
+    final topPts = <math.Point<double>>[];
+    final botPts = <math.Point<double>>[];
+    for (int x = (w * 0.12).round(); x < (w * 0.88).round(); x += 2) {
+      int topY = -1;
+      int botY = -1;
       for (int y = padY; y < h - padY; y++) {
-        for (int x = padX; x < w - padX; x++) {
-          if (grad[y * w + x] > edgeThresh * 1.15) {
-            strongHits++;
-            final nx = x / w;
-            final ny = y / h;
-            final sum = nx + ny;
-            final diff = ny - nx;
-            if (sum < minSum) {
-              minSum = sum;
-              tl = NormPoint(nx, ny);
-            }
-            if (sum > maxSum) {
-              maxSum = sum;
-              br = NormPoint(nx, ny);
-            }
-            if (diff < minDiff) {
-              minDiff = diff;
-              tr = NormPoint(nx, ny);
-            }
-            if (diff > maxDiff) {
-              maxDiff = diff;
-              bl = NormPoint(nx, ny);
-            }
-          }
+        if (fg[y * w + x] == 1) {
+          topY = y;
+          break;
         }
+      }
+      for (int y = h - padY - 1; y >= padY; y--) {
+        if (fg[y * w + x] == 1) {
+          botY = y;
+          break;
+        }
+      }
+      if (topY > 0 && botY > topY + h * 0.18) {
+        topPts.add(math.Point(x.toDouble(), topY.toDouble()));
+        botPts.add(math.Point(x.toDouble(), botY.toDouble()));
       }
     }
 
-    if (strongHits < 45) {
+    final leftPts = <math.Point<double>>[];
+    final rightPts = <math.Point<double>>[];
+    for (int y = (h * 0.12).round(); y < (h * 0.88).round(); y += 2) {
+      int lx = -1;
+      int rx = -1;
+      for (int x = padX; x < w - padX; x++) {
+        if (fg[y * w + x] == 1) {
+          lx = x;
+          break;
+        }
+      }
+      for (int x = w - padX - 1; x >= padX; x--) {
+        if (fg[y * w + x] == 1) {
+          rx = x;
+          break;
+        }
+      }
+      if (lx > 0 && rx > lx + w * 0.18) {
+        leftPts.add(math.Point(y.toDouble(), lx.toDouble()));
+        rightPts.add(math.Point(y.toDouble(), rx.toDouble()));
+      }
+    }
+
+    if (topPts.length < 10 || botPts.length < 10 || leftPts.length < 10 || rightPts.length < 10) {
+      return DocumentQuad.fullFrame;
+    }
+
+    // Robust trimmed least-squares lines:
+    // y = mTop * x + cTop,  y = mBot * x + cBot
+    // x = mLeft * y + cLeft, x = mRight * y + cRight
+    final topLine = _fitTrimmedLine(topPts);
+    final botLine = _fitTrimmedLine(botPts);
+    final leftLine = _fitTrimmedLine(leftPts);
+    final rightLine = _fitTrimmedLine(rightPts);
+
+    NormPoint? intersect(
+      ({double m, double c}) hLine, // y = m*x + c
+      ({double m, double c}) vLine, // x = m*y + c
+    ) {
+      final denom = 1.0 - hLine.m * vLine.m;
+      if (denom.abs() < 1e-4) return null;
+      final x = (vLine.m * hLine.c + vLine.c) / denom;
+      final y = hLine.m * x + hLine.c;
+      return NormPoint(x / w, y / h);
+    }
+
+    final tl = intersect(topLine, leftLine);
+    final tr = intersect(topLine, rightLine);
+    final br = intersect(botLine, rightLine);
+    final bl = intersect(botLine, leftLine);
+
+    if (tl == null || tr == null || br == null || bl == null) {
       return DocumentQuad.fullFrame;
     }
 
     var quad = DocumentQuad(tl: tl, tr: tr, br: br, bl: bl).normalizedOrder();
     final area = quad.area;
-
-    // Reject implausibly tiny or full-noise quads
     if (area < 0.14 || area > 0.96) {
       return DocumentQuad.fullFrame;
     }
 
-    // Tighter safe outward padding for ID cards so extra table background is removed
-    // while keeping text, photo, and QR borders safely inside.
-    quad = _expandQuad(quad, preferCardAspect ? 0.008 : 0.012);
+    // Slight outward expansion (0.6% cards / 1% docs) so borders/QR never clip
+    quad = _expandQuad(quad, preferCardAspect ? 0.006 : 0.01);
 
-    // Compute simple confidence score
-    double conf = (strongHits / (w * h * 0.08)).clamp(0.25, 0.95);
+    double conf = (fgCount / (w * h * 0.6)).clamp(0.35, 0.92);
     if (preferCardAspect) {
       final est = quad.estimatedAspect(baked.width.toDouble(), baked.height.toDouble());
       final cardDiff = (math.max(est, 1.0 / math.max(0.01, est)) - 1.585).abs();
-      if (cardDiff < 0.45) {
-        conf = math.min(0.98, conf + 0.18);
-      } else if (cardDiff > 1.2) {
-        conf *= 0.6;
+      if (cardDiff < 0.35) {
+        conf = math.min(0.98, conf + 0.2);
+      } else if (cardDiff > 1.0) {
+        conf *= 0.65;
       }
     }
 
@@ -306,6 +361,34 @@ class CvEngine {
       bl: quad.bl,
       confidence: conf.clamp(0.0, 1.0),
     );
+  }
+
+  /// Fits `dep = m * ind + c` with 1 outlier-trimming pass so shadows/thumbs don't skew edges.
+  static ({double m, double c}) _fitTrimmedLine(List<math.Point<double>> pts) {
+    ({double m, double c}) ols(List<math.Point<double>> list) {
+      double sx = 0, sy = 0, sxx = 0, sxy = 0;
+      for (final p in list) {
+        sx += p.x;
+        sy += p.y;
+        sxx += p.x * p.x;
+        sxy += p.x * p.y;
+      }
+      final n = list.length.toDouble();
+      final denom = n * sxx - sx * sx;
+      if (denom.abs() < 1e-6) return (m: 0.0, c: sy / math.max(1.0, n));
+      final m = (n * sxy - sx * sy) / denom;
+      final c = (sy - m * sx) / n;
+      return (m: m, c: c);
+    }
+
+    final pass1 = ols(pts);
+    final withErr = pts
+        .map((p) => (p: p, err: (p.y - (pass1.m * p.x + pass1.c)).abs()))
+        .toList()
+      ..sort((a, b) => a.err.compareTo(b.err));
+    final keepN = math.max(6, (withErr.length * 0.72).round());
+    final inliers = withErr.take(keepN).map((e) => e.p).toList();
+    return ols(inliers);
   }
 
   static DocumentQuad _expandQuad(DocumentQuad q, double amount) {
@@ -328,16 +411,13 @@ class CvEngine {
     );
   }
 
-  /// Solves the 3x3 projective homography H such that `H * dst = src`
-  /// (inverse mapping for hole-free bilinear perspective warp).
-  /// Returns a 9-element row-major matrix, or null if degenerate.
+  /// Solves the 3x3 projective homography H such that `H * dst = src`.
   static List<double>? computeHomography({
     required List<NormPoint> dstPts,
     required List<NormPoint> srcPts,
   }) {
     if (dstPts.length != 4 || srcPts.length != 4) return null;
 
-    // Build 8x9 augmented matrix for H * dst = src (with h22 = 1)
     final a = List.generate(8, (_) => Float64List(9));
     for (int i = 0; i < 4; i++) {
       final x = dstPts[i].x;
@@ -368,7 +448,6 @@ class CvEngine {
       a[r1][8] = v;
     }
 
-    // Gaussian elimination with partial pivoting
     for (int col = 0; col < 8; col++) {
       int pivot = col;
       double maxVal = a[col][col].abs();
@@ -510,8 +589,6 @@ class CvEngine {
     return out;
   }
 
-  /// Computes a normalized stability score `[0..1]` between two consecutive
-  /// corner quads (1.0 = perfectly steady). Used for SmartScan auto-capture.
   static double quadStability(DocumentQuad a, DocumentQuad b) {
     final avgDist = (a.tl.distanceTo(b.tl) +
             a.tr.distanceTo(b.tr) +

@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
@@ -8,8 +9,11 @@ import '../services/image_tools_service.dart';
 import '../services/scanner_service.dart';
 import '../theme/app_theme.dart';
 
-/// Interactive 4-corner manual perspective cropper with auto-detection,
-/// drag handles, zoomable preview, rotate 90°, reset, and live warped preview.
+/// Precision 4-corner perspective cropper featuring:
+/// - High-accuracy auto-detection (trimmed line-fit CV engine)
+/// - Circular 3x Magnifier Loupe when dragging corners for pixel-exact alignment
+/// - Optional aspect preservation for ID cards
+/// - Rotate 90°, reset corners, and zoomable warped preview
 class PerspectiveCropScreen extends StatefulWidget {
   final File imageFile;
   final String title;
@@ -19,7 +23,7 @@ class PerspectiveCropScreen extends StatefulWidget {
   const PerspectiveCropScreen({
     super.key,
     required this.imageFile,
-    this.title = 'Perspective Crop',
+    this.title = 'Precision Crop',
     this.preferCardAspect = false,
     this.initialQuad,
   });
@@ -33,6 +37,7 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
   final _imgTools = ImageToolsService();
 
   late File _workingFile;
+  ui.Image? _decodedUiImage;
   DocumentQuad _quad = DocumentQuad.fullFrame;
   int? _activeCorner;
   bool _detecting = false;
@@ -44,11 +49,29 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
   void initState() {
     super.initState();
     _workingFile = widget.imageFile;
+    _loadUiImage();
     if (widget.initialQuad != null) {
       _quad = widget.initialQuad!;
     } else {
       _runAutoDetect();
     }
+  }
+
+  Future<void> _loadUiImage() async {
+    final bytes = await _workingFile.readAsBytes();
+    final imgUi = await decodeImageFromList(bytes);
+    if (mounted) {
+      setState(() {
+        _decodedUiImage?.dispose();
+        _decodedUiImage = imgUi;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _decodedUiImage?.dispose();
+    super.dispose();
   }
 
   Future<void> _runAutoDetect() async {
@@ -86,6 +109,7 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
       final rotated = await _imgTools.rotateImage(_workingFile, 90);
       if (mounted) {
         setState(() => _workingFile = rotated);
+        await _loadUiImage();
         await _runAutoDetect();
       }
     } finally {
@@ -103,7 +127,7 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
       final warped = await _scanner.warpAndSave(
         _workingFile,
         _quad.normalizedOrder(),
-        maxDimension: 1200,
+        maxDimension: 1400,
         forcedAspect: widget.preferCardAspect ? kIdCardAspect : null,
       );
       final bytes = await warped.readAsBytes();
@@ -124,7 +148,7 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
       final out = await _scanner.warpAndSave(
         _workingFile,
         _quad.normalizedOrder(),
-        maxDimension: 2200,
+        maxDimension: 2400,
         forcedAspect: widget.preferCardAspect ? kIdCardAspect : null,
       );
       if (mounted) Navigator.pop(context, out);
@@ -141,6 +165,9 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final pts = _quad.points;
+    final activeNorm = _activeCorner != null ? pts[_activeCorner!] : null;
+
     return Scaffold(
       backgroundColor: const Color(0xFF050811),
       appBar: AppBar(
@@ -163,7 +190,7 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
             icon: const Icon(Icons.restart_alt_rounded),
             onPressed: () => setState(() {
               _showWarpedPreview = false;
-              _quad = DocumentQuad.fullFrame;
+              _quad = _defaultInsetQuad();
             }),
           ),
         ],
@@ -172,32 +199,64 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
         children: [
           if (_detecting || _saving) const LinearProgressIndicator(),
           Expanded(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Center(
-                child: _showWarpedPreview && _warpedPreviewBytes != null
-                    ? InteractiveViewer(
-                        minScale: 1.0,
-                        maxScale: 4.0,
-                        child: Image.memory(_warpedPreviewBytes!, fit: BoxFit.contain),
-                      )
-                    : LayoutBuilder(
-                        builder: (ctx, constraints) {
-                          return _InteractiveQuadCanvas(
-                            imageFile: _workingFile,
-                            quad: _quad,
-                            activeCorner: _activeCorner,
-                            maxWidth: constraints.maxWidth,
-                            maxHeight: constraints.maxHeight,
-                            onCornerDragStart: (i) => setState(() => _activeCorner = i),
-                            onCornerDragUpdate: (i, np) => setState(() {
-                              _quad = _quad.copyWithCorner(i, np);
-                            }),
-                            onCornerDragEnd: () => setState(() => _activeCorner = null),
-                          );
-                        },
+            child: Stack(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.all(18),
+                  child: Center(
+                    child: _showWarpedPreview && _warpedPreviewBytes != null
+                        ? InteractiveViewer(
+                            minScale: 1.0,
+                            maxScale: 5.0,
+                            child: Image.memory(_warpedPreviewBytes!, fit: BoxFit.contain),
+                          )
+                        : LayoutBuilder(
+                            builder: (ctx, constraints) {
+                              return _InteractiveQuadCanvas(
+                                imageFile: _workingFile,
+                                uiImage: _decodedUiImage,
+                                quad: _quad,
+                                activeCorner: _activeCorner,
+                                maxWidth: constraints.maxWidth,
+                                maxHeight: constraints.maxHeight,
+                                onCornerDragStart: (i) => setState(() => _activeCorner = i),
+                                onCornerDragUpdate: (i, np) => setState(() {
+                                  _quad = _quad.copyWithCorner(i, np);
+                                }),
+                                onCornerDragEnd: () => setState(() => _activeCorner = null),
+                              );
+                            },
+                          ),
+                  ),
+                ),
+
+                // Precision 3x Magnifier Loupe positioned cleanly away from finger
+                if (!_showWarpedPreview && activeNorm != null && _decodedUiImage != null)
+                  Positioned(
+                    top: 14,
+                    left: activeNorm.x < 0.5 ? null : 16,
+                    right: activeNorm.x < 0.5 ? 16 : null,
+                    child: Container(
+                      width: 112,
+                      height: 112,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(color: AppTheme.primaryLight, width: 3),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withOpacity(0.65),
+                            blurRadius: 12,
+                          ),
+                        ],
                       ),
-              ),
+                      child: ClipOval(
+                        child: CustomPaint(
+                          painter: _LoupePainter(_decodedUiImage!, activeNorm),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
           Container(
@@ -209,7 +268,7 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
                 Text(
                   _showWarpedPreview
                       ? 'Pinch to zoom preview • Tap "Edit Corners" to refine'
-                      : 'Drag all 4 corners to match document edges',
+                      : 'Drag corners with 3× magnifier loupe to align exact edges',
                   style: const TextStyle(color: Colors.white70, fontSize: 12),
                 ),
                 const SizedBox(height: 12),
@@ -247,6 +306,7 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
 
 class _InteractiveQuadCanvas extends StatelessWidget {
   final File imageFile;
+  final ui.Image? uiImage;
   final DocumentQuad quad;
   final int? activeCorner;
   final double maxWidth;
@@ -257,6 +317,7 @@ class _InteractiveQuadCanvas extends StatelessWidget {
 
   const _InteractiveQuadCanvas({
     required this.imageFile,
+    required this.uiImage,
     required this.quad,
     required this.activeCorner,
     required this.maxWidth,
@@ -268,91 +329,70 @@ class _InteractiveQuadCanvas extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<Size>(
-      future: _readImageSize(imageFile),
-      builder: (context, snap) {
-        final imgSize = snap.data ?? const Size(3, 4);
-        final imgAspect = imgSize.width / (imgSize.height == 0 ? 1 : imgSize.height);
-        double renderW = maxWidth;
-        double renderH = renderW / imgAspect;
-        if (renderH > maxHeight) {
-          renderH = maxHeight;
-          renderW = renderH * imgAspect;
-        }
+    final imgAspect = uiImage != null && uiImage!.height > 0
+        ? uiImage!.width / uiImage!.height
+        : 0.75;
+    double renderW = maxWidth;
+    double renderH = renderW / imgAspect;
+    if (renderH > maxHeight) {
+      renderH = maxHeight;
+      renderW = renderH * imgAspect;
+    }
 
-        final pts = quad.points
-            .map((p) => Offset(p.x * renderW, p.y * renderH))
-            .toList();
+    final pts = quad.points.map((p) => Offset(p.x * renderW, p.y * renderH)).toList();
 
-        return SizedBox(
-          width: renderW,
-          height: renderH,
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              Positioned.fill(
-                child: Image.file(imageFile, fit: BoxFit.fill),
-              ),
-              Positioned.fill(
-                child: CustomPaint(
-                  painter: _QuadOverlayPainter(pts),
-                ),
-              ),
-              ...List.generate(4, (i) {
-                final pos = pts[i];
-                final isActive = activeCorner == i;
-                return Positioned(
-                  left: pos.dx - 24,
-                  top: pos.dy - 24,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onPanStart: (_) => onCornerDragStart(i),
-                    onPanUpdate: (d) {
-                      final nx = (pos.dx + d.delta.dx) / renderW;
-                      final ny = (pos.dy + d.delta.dy) / renderH;
-                      onCornerDragUpdate(i, NormPoint(nx, ny));
-                    },
-                    onPanEnd: (_) => onCornerDragEnd(),
-                    child: SizedBox(
-                      width: 48,
-                      height: 48,
-                      child: Center(
-                        child: Container(
-                          width: isActive ? 30 : 22,
-                          height: isActive ? 30 : 22,
-                          decoration: BoxDecoration(
-                            color: isActive ? AppTheme.primaryLight : Colors.white,
-                            shape: BoxShape.circle,
-                            border: Border.all(color: AppTheme.primary, width: 3),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withOpacity(0.45),
-                                blurRadius: 6,
-                              ),
-                            ],
-                          ),
-                        ),
+    return SizedBox(
+      width: renderW,
+      height: renderH,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned.fill(child: Image.file(imageFile, fit: BoxFit.fill)),
+          Positioned.fill(child: CustomPaint(painter: _QuadOverlayPainter(pts))),
+          ...List.generate(4, (i) {
+            final pos = pts[i];
+            final isActive = activeCorner == i;
+            return Positioned(
+              left: pos.dx - 26,
+              top: pos.dy - 26,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onPanStart: (_) => onCornerDragStart(i),
+                onPanUpdate: (d) {
+                  final nx = (pos.dx + d.delta.dx) / renderW;
+                  final ny = (pos.dy + d.delta.dy) / renderH;
+                  onCornerDragUpdate(i, NormPoint(nx, ny));
+                },
+                onPanEnd: (_) => onCornerDragEnd(),
+                child: SizedBox(
+                  width: 52,
+                  height: 52,
+                  child: Center(
+                    child: Container(
+                      width: isActive ? 32 : 24,
+                      height: isActive ? 32 : 24,
+                      decoration: BoxDecoration(
+                        color: isActive ? AppTheme.primaryLight : Colors.white,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: AppTheme.primary, width: 3),
+                        boxShadow: [
+                          BoxShadow(color: Colors.black.withOpacity(0.5), blurRadius: 6),
+                        ],
                       ),
                     ),
                   ),
-                );
-              }),
-            ],
-          ),
-        );
-      },
+                ),
+              ),
+            );
+          }),
+        ],
+      ),
     );
-  }
-
-  Future<Size> _readImageSize(File file) async {
-    final decoded = await decodeImageFromList(await file.readAsBytes());
-    return Size(decoded.width.toDouble(), decoded.height.toDouble());
   }
 }
 
 class _QuadOverlayPainter extends CustomPainter {
   final List<Offset> pts;
-
   _QuadOverlayPainter(this.pts);
 
   @override
@@ -364,15 +404,20 @@ class _QuadOverlayPainter extends CustomPainter {
       ..lineTo(pts[3].dx, pts[3].dy)
       ..close();
 
-    // Subtle dark scrim outside the selected quad
     final outside = Path()
       ..addRect(Rect.fromLTWH(0, 0, size.width, size.height))
       ..addPath(path, Offset.zero);
     outside.fillType = PathFillType.evenOdd;
-    canvas.drawPath(
-      outside,
-      Paint()..color = Colors.black.withOpacity(0.45),
-    );
+    canvas.drawPath(outside, Paint()..color = Colors.black.withOpacity(0.45));
+
+    // Rule-of-thirds internal guides for straight edge verification
+    final guidePaint = Paint()
+      ..color = Colors.white.withOpacity(0.28)
+      ..strokeWidth = 0.8;
+    for (final t in [1 / 3, 2 / 3]) {
+      canvas.drawLine(Offset.lerp(pts[0], pts[3], t)!, Offset.lerp(pts[1], pts[2], t)!, guidePaint);
+      canvas.drawLine(Offset.lerp(pts[0], pts[1], t)!, Offset.lerp(pts[3], pts[2], t)!, guidePaint);
+    }
 
     canvas.drawPath(
       path,
@@ -382,15 +427,48 @@ class _QuadOverlayPainter extends CustomPainter {
         ..strokeWidth = 2.6,
     );
 
-    // Subtle midpoint ticks for alignment clarity
     for (int i = 0; i < 4; i++) {
-      final a = pts[i];
-      final b = pts[(i + 1) % 4];
-      final mid = Offset((a.dx + b.dx) * 0.5, (a.dy + b.dy) * 0.5);
+      final mid = Offset.lerp(pts[i], pts[(i + 1) % 4], 0.5)!;
       canvas.drawCircle(mid, 4, Paint()..color = Colors.white70);
     }
   }
 
   @override
   bool shouldRepaint(covariant _QuadOverlayPainter oldDelegate) => true;
+}
+
+class _LoupePainter extends CustomPainter {
+  final ui.Image image;
+  final NormPoint focus;
+  _LoupePainter(this.image, this.focus);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final iw = image.width.toDouble();
+    final ih = image.height.toDouble();
+    final span = (iw < ih ? iw : ih) * 0.22; // ~3x zoom region
+    final cx = focus.x * iw;
+    final cy = focus.y * ih;
+    final src = Rect.fromCenter(center: Offset(cx, cy), width: span, height: span);
+    final dst = Rect.fromLTWH(0, 0, size.width, size.height);
+    canvas.drawRect(dst, Paint()..color = Colors.black);
+    canvas.drawImageRect(image, src, dst, Paint()..filterQuality = FilterQuality.high);
+
+    final crossPaint = Paint()
+      ..color = AppTheme.primaryLight
+      ..strokeWidth = 1.6;
+    canvas.drawLine(Offset(size.width * 0.5, 0), Offset(size.width * 0.5, size.height), crossPaint);
+    canvas.drawLine(Offset(0, size.height * 0.5), Offset(size.width, size.height * 0.5), crossPaint);
+    canvas.drawCircle(
+      Offset(size.width * 0.5, size.height * 0.5),
+      6,
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _LoupePainter oldDelegate) => true;
 }

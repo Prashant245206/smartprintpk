@@ -2,13 +2,70 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/app_state.dart';
+import '../services/ai_photo_service.dart';
+import '../services/storage_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/status_badge.dart';
 import 'connectivity_screen.dart';
 import 'qr_scanner_screen.dart';
 
-class SettingsScreen extends StatelessWidget {
+class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  final _storage = StorageService();
+  final _geminiCtrl = TextEditingController();
+  final _openaiCtrl = TextEditingController();
+  AiProvider _defaultAiProvider = AiProvider.gemini;
+  bool _hideGemini = true;
+  bool _hideOpenAi = true;
+  bool _hasGeminiKey = false;
+  bool _hasOpenAiKey = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadAiSettings();
+  }
+
+  Future<void> _loadAiSettings() async {
+    final prov = await _storage.loadAiProvider();
+    final gk = await _storage.loadAiApiKey(AiProvider.gemini.id) ?? '';
+    final ok = await _storage.loadAiApiKey(AiProvider.openai.id) ?? '';
+    if (!mounted) return;
+    setState(() {
+      _defaultAiProvider = prov == 'openai' ? AiProvider.openai : AiProvider.gemini;
+      _geminiCtrl.text = gk;
+      _openaiCtrl.text = ok;
+      _hasGeminiKey = gk.trim().isNotEmpty;
+      _hasOpenAiKey = ok.trim().isNotEmpty;
+    });
+  }
+
+  Future<void> _saveAiKeys() async {
+    await _storage.saveAiProvider(_defaultAiProvider.id);
+    await _storage.saveAiApiKey(AiProvider.gemini.id, _geminiCtrl.text);
+    await _storage.saveAiApiKey(AiProvider.openai.id, _openaiCtrl.text);
+    if (!mounted) return;
+    setState(() {
+      _hasGeminiKey = _geminiCtrl.text.trim().isNotEmpty;
+      _hasOpenAiKey = _openaiCtrl.text.trim().isNotEmpty;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('AI Studio API keys saved securely on-device.')),
+    );
+  }
+
+  @override
+  void dispose() {
+    _geminiCtrl.dispose();
+    _openaiCtrl.dispose();
+    super.dispose();
+  }
 
   Future<void> _scanQr(BuildContext context, AppState state) async {
     final raw = await Navigator.of(context).push<String>(
@@ -107,6 +164,80 @@ class SettingsScreen extends StatelessWidget {
                         ),
                       ),
                     ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 20),
+
+          // One-Time AI Studio API Keys Card
+          _sectionLabel(context, 'Photo Studio AI Keys (One-Time Setup)'),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text('Default AI Provider', style: TextStyle(fontWeight: FontWeight.w600)),
+                      if (_hasGeminiKey || _hasOpenAiKey)
+                        StatusBadge(
+                          label: '${_defaultAiProvider.label} Ready',
+                          color: AppTheme.success,
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<AiProvider>(
+                      segments: const [
+                        ButtonSegment(value: AiProvider.gemini, label: Text('Google Gemini')),
+                        ButtonSegment(value: AiProvider.openai, label: Text('OpenAI GPT')),
+                      ],
+                      selected: {_defaultAiProvider},
+                      onSelectionChanged: (s) => setState(() => _defaultAiProvider = s.first),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _geminiCtrl,
+                    obscureText: _hideGemini,
+                    decoration: InputDecoration(
+                      labelText: 'Gemini API Key',
+                      hintText: 'AIza...',
+                      prefixIcon: const Icon(Icons.key_rounded),
+                      suffixIcon: IconButton(
+                        icon: Icon(_hideGemini ? Icons.visibility : Icons.visibility_off),
+                        onPressed: () => setState(() => _hideGemini = !_hideGemini),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _openaiCtrl,
+                    obscureText: _hideOpenAi,
+                    decoration: InputDecoration(
+                      labelText: 'OpenAI GPT API Key',
+                      hintText: 'sk-...',
+                      prefixIcon: const Icon(Icons.key_rounded),
+                      suffixIcon: IconButton(
+                        icon: Icon(_hideOpenAi ? Icons.visibility : Icons.visibility_off),
+                        onPressed: () => setState(() => _hideOpenAi = !_hideOpenAi),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.tonalIcon(
+                      onPressed: _saveAiKeys,
+                      icon: const Icon(Icons.save_rounded, size: 18),
+                      label: const Text('Save API Keys'),
+                    ),
                   ),
                 ],
               ),
@@ -223,7 +354,7 @@ class SettingsScreen extends StatelessWidget {
                   leading: Icon(Icons.verified_user_outlined, color: AppTheme.success),
                   title: Text('100% On-Device Processing'),
                   subtitle: Text(
-                    'Aadhaar cards, document scans, and Photo Studio AI edits run locally on your phone with zero cloud uploads.',
+                    'Aadhaar cards, document scans, and offline Photo Studio edits run locally on your phone with zero cloud uploads.',
                   ),
                 ),
                 const Divider(height: 1),

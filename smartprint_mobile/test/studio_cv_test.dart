@@ -48,6 +48,29 @@ void main() {
     expect(ordered.area, greaterThan(0.5));
   });
 
+  test('PhotoStudioService packs 1.2x1.5in (30.48x38.1mm) copies cleanly on 4x6 and A4 at exact physical mm', () {
+    for (final copies in [6, 12]) {
+      final plan4x6 = PhotoStudioService.computeSheetLayout(
+        paperWidthMm: 101.6,
+        paperHeightMm: 152.4,
+        photoWidthMm: 30.48,
+        photoHeightMm: 38.1,
+        copies: copies,
+        marginMm: 2.5,
+        spacingMm: 2.0,
+        autoOrientation: true,
+      );
+      expect(plan4x6.fitsOnPaper, isTrue);
+      expect(plan4x6.maxPerSheet, greaterThanOrEqualTo(8));
+      for (final sheet in plan4x6.sheets) {
+        for (final r in sheet) {
+          expect(r.widthMm, 30.48);
+          expect(r.heightMm, 38.1);
+        }
+      }
+    }
+  });
+
   test('PhotoStudioService packs 35x45mm photos at EXACT physical dimensions without shrinking', () {
     for (final copies in [2, 4, 6, 8, 10, 12, 16, 20]) {
       final plan = PhotoStudioService.computeSheetLayout(

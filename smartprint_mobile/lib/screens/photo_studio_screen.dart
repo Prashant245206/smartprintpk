@@ -65,8 +65,8 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
   String _selectedPaperId = '4x6';
   PhotoFinishOption _finish = PhotoFinishOption.highGloss;
   int _copies = 6;
-  double _sheetMarginMm = 4.0;
-  double _sheetSpacingMm = 2.5;
+  double _sheetMarginMm = 2.5;
+  double _sheetSpacingMm = 2.0;
   bool _showCutGuides = true;
   int _renderDpi = 600;
   bool _autoSheetOrient = true;
@@ -143,15 +143,29 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
       _personMask = null;
       _history.reset();
       _busy = true;
-      _busyText = 'Loading photo & aligning face...';
+      _busyText = 'Loading original photo...';
     });
     try {
-      _originalThumb = await file.readAsBytes();
+      final bytes = await file.readAsBytes();
+      _originalThumb = bytes;
+      // Keep FULL photo initially (no forced auto-crop on upload!).
+      // User chooses Auto Face Crop, Offline Best, AI (GPT/Gemini), or manual crop.
+      final decoded = await decodeImageFromList(bytes);
+      final srcAspect = decoded.width / math.max(1.0, decoded.height.toDouble());
       final (pw, ph, _) = _activePhotoSizeMm();
-      final face = await _studio.detectPrimaryFace(file);
-      if (face != null) {
-        _history.current = _studio.applyFaceAwareCrop(_params, face, pw / ph);
+      final targetAspect = pw / math.max(0.1, ph);
+      double w = 1.0, h = 1.0;
+      if (srcAspect > targetAspect) {
+        w = (targetAspect / srcAspect).clamp(0.2, 1.0);
+      } else {
+        h = (srcAspect / targetAspect).clamp(0.2, 1.0);
       }
+      _history.current = _params.copyWith(
+        cropX: (1.0 - w) * 0.5,
+        cropY: (1.0 - h) * 0.5,
+        cropW: w,
+        cropH: h,
+      );
       await _refreshPreview();
     } catch (_) {
       await _refreshPreview();
@@ -377,7 +391,73 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
     }
   }
 
-  /// Opens the optional AI Studio sheet (Google Gemini / OpenAI GPT) with user API key.
+  /// Uses the saved API key from Settings for 1-tap AI enhancement (White BG),
+  /// or opens the sheet if no key is saved yet (or when user taps Configure).
+  Future<void> _runSavedAiOrSheet({bool forceSheet = false}) async {
+    final f = _sourceFile;
+    if (f == null) return;
+
+    final savedProvId = await _storage.loadAiProvider();
+    final savedProv = savedProvId == 'openai' ? AiProvider.openai : AiProvider.gemini;
+    final savedKey = (await _storage.loadAiApiKey(savedProv.id))?.trim() ?? '';
+
+    if (!forceSheet && savedKey.isNotEmpty) {
+      await _executeAiEdit(f, savedProv, savedKey, 'pure solid white', '');
+      return;
+    }
+    await _openAiStudioSheet();
+  }
+
+  Future<void> _executeAiEdit(
+    File f,
+    AiProvider provider,
+    String apiKey,
+    String bgName,
+    String extraInstruction,
+  ) async {
+    setState(() {
+      _busy = true;
+      _busyText = 'Enhancing with ${provider.label} (White BG)...';
+    });
+    try {
+      final resultFile = await _aiService.editPassportPhoto(
+        inputFile: f,
+        provider: provider,
+        apiKey: apiKey,
+        backgroundName: bgName,
+        extraInstruction: extraInstruction,
+      );
+      _sourceFile = resultFile;
+      _personMask = null;
+      _history.reset();
+      final bytes = await resultFile.readAsBytes();
+      _originalThumb = bytes;
+      final (pw, ph, _) = _activePhotoSizeMm();
+      final face = await _studio.detectPrimaryFace(resultFile);
+      if (face != null) {
+        _history.current = _studio.applyFaceAwareCrop(_params, face, pw / ph);
+      }
+      await _refreshPreview();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('AI passport photo ready via ${provider.label}!')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _busyText = null;
+        });
+      }
+    }
+  }
+
+  /// Opens the optional AI Studio sheet (Google Gemini / OpenAI GPT) with saved/editable key.
   Future<void> _openAiStudioSheet() async {
     final f = _sourceFile;
     if (f == null) return;
@@ -408,7 +488,7 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
                 const Text('AI Passport Studio', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
                 const SizedBox(height: 4),
                 Text(
-                  'Uses your own API key (stored encrypted on your phone). Default background: pure white.',
+                  'Tip: Save your API key once in Settings → Photo Studio AI Keys so 1-tap AI works anytime.',
                   style: Theme.of(ctx).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 14),
@@ -493,47 +573,7 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
       return;
     }
 
-    setState(() {
-      _busy = true;
-      _busyText = 'Processing passport photo with ${provider.label}...';
-    });
-    try {
-      final resultFile = await _aiService.editPassportPhoto(
-        inputFile: f,
-        provider: provider,
-        apiKey: apiKey,
-        backgroundName: bgName,
-        extraInstruction: promptCtrl.text.trim(),
-      );
-      _sourceFile = resultFile;
-      _personMask = null;
-      _history.reset();
-      _originalThumb = await resultFile.readAsBytes();
-      final (pw, ph, _) = _activePhotoSizeMm();
-      final face = await _studio.detectPrimaryFace(resultFile);
-      if (face != null) {
-        _history.current = _studio.applyFaceAwareCrop(_params, face, pw / ph);
-      }
-      await _refreshPreview();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('AI passport photo ready via ${provider.label}!')),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$e')),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _busyText = null;
-        });
-      }
-    }
+    await _executeAiEdit(f, provider, apiKey, bgName, promptCtrl.text.trim());
   }
 
   Future<void> _openSheetPreview() async {
@@ -802,10 +842,17 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
                             padding: const EdgeInsets.symmetric(vertical: 10),
                             backgroundColor: const Color(0xFF6D28D9),
                           ),
-                          onPressed: _busy ? null : _openAiStudioSheet,
+                          onPressed: _busy ? null : () => _runSavedAiOrSheet(),
                           icon: const Icon(Icons.auto_awesome, size: 16),
                           label: const Text('AI (GPT/Gemini)', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
                         ),
+                      ),
+                      const SizedBox(width: 6),
+                      IconButton.filledTonal(
+                        tooltip: 'AI options & prompt',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.tune_rounded, size: 18),
+                        onPressed: _busy ? null : () => _runSavedAiOrSheet(forceSheet: true),
                       ),
                     ],
                   ),

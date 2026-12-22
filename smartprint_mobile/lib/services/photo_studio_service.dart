@@ -117,10 +117,10 @@ extension PhotoFinishMeta on PhotoFinishOption {
   String? matchDriverMedia(List<MediaTypeInfo> available) {
     if (available.isEmpty) return null;
     final keywords = switch (this) {
-      PhotoFinishOption.glossy => ['glossy', 'photo glossy', 'gloss'],
+      PhotoFinishOption.glossy => ['glossy', 'premium glossy', 'photo glossy', 'gloss', 'photographic'],
       PhotoFinishOption.matte => ['matte', 'heavy matte', 'photo matte'],
       PhotoFinishOption.semiGloss => ['semi-gloss', 'semigloss', 'luster', 'satin'],
-      PhotoFinishOption.highGloss => ['high-gloss', 'premium glossy', 'ultra glossy', 'glossy'],
+      PhotoFinishOption.highGloss => ['premium glossy', 'high-gloss', 'ultra glossy', 'glossy', 'photographic'],
     };
     for (final kw in keywords) {
       for (final m in available) {
@@ -464,13 +464,39 @@ Uint8List _renderPhotoWorker(_RenderPhotoRequest req) {
         );
       }
     }
-    final bgColor = Color(p.bgColorArgb ?? 0xFFFFFFFF);
-    final bgR = bgColor.red;
-    final bgG = bgColor.green;
-    final bgB = bgColor.blue;
+    final color = Color(p.bgColorArgb ?? 0xFFFFFFFF);
+    final bgR = color.red;
+    final bgG = color.green;
+    final bgB = color.blue;
 
-    // Optional edge feather pass on mask
-    final alphaBuf = smoothR > 0 ? _boxBlurMask(ma, mw, mh, smoothR) : ma;
+    // 1) Morphological 3x3 close (fills patchy gaps inside clothing/hair)
+    final closed = _morphCloseMask(ma, mw, mh);
+    // 2) Smooth separable feather pass scaled with edgeSmoothing
+    final smoothR = math.max(1, (p.edgeSmoothing * 3.0).round());
+    final alphaBuf = _separableBlurMask(closed, mw, mh, smoothR);
+
+    // Estimate original image edge background tint for spill decontamination
+    double estBgR = 0, estBgG = 0, estBgB = 0;
+    int estCnt = 0;
+    final step = math.max(1, math.min(work.width, work.height) ~/ 64);
+    for (int y = 0; y < work.height; y += step) {
+      final my = (y * (mh - 1) / math.max(1, work.height - 1)).round();
+      for (int x = 0; x < work.width; x += step) {
+        final mx = (x * (mw - 1) / math.max(1, work.width - 1)).round();
+        if (alphaBuf[my * mw + mx] < 24) {
+          final px = work.getPixel(x, y);
+          estBgR += px.r;
+          estBgG += px.g;
+          estBgB += px.b;
+          estCnt++;
+        }
+      }
+    }
+    if (estCnt > 0) {
+      estBgR /= estCnt;
+      estBgG /= estCnt;
+      estBgB /= estCnt;
+    }
 
     for (int y = 0; y < work.height; y++) {
       final my = (y * (mh - 1) / math.max(1, work.height - 1));
@@ -494,18 +520,37 @@ Uint8List _renderPhotoWorker(_RenderPhotoRequest req) {
                 a11 * fx * fy) /
             255.0;
 
-        // Clean background halo artefacts with smooth S-curve threshold
-        a = ((a - 0.12) / 0.72).clamp(0.0, 1.0);
+        // Smooth Hermite ramp eliminating patchy midtones & leaving uniform background
+        a = ((a - 0.14) / 0.72).clamp(0.0, 1.0);
         a = a * a * (3.0 - 2.0 * a);
 
-        final px = work.getPixel(x, y);
         final tr = bgImg != null ? bgImg.getPixel(x, y).r : bgR;
         final tg = bgImg != null ? bgImg.getPixel(x, y).g : bgG;
         final tb = bgImg != null ? bgImg.getPixel(x, y).b : bgB;
 
-        final r = (px.r * a + tr * (1.0 - a)).round().clamp(0, 255);
-        final g = (px.g * a + tg * (1.0 - a)).round().clamp(0, 255);
-        final b = (px.b * a + tb * (1.0 - a)).round().clamp(0, 255);
+        if (a <= 0.02) {
+          work.setPixelRgba(x, y, tr.toInt(), tg.toInt(), tb.toInt(), 255);
+          continue;
+        }
+        final px = work.getPixel(x, y);
+        if (a >= 0.98) {
+          work.setPixelRgba(x, y, px.r.toInt(), px.g.toInt(), px.b.toInt(), 255);
+          continue;
+        }
+
+        // Unmix / decontaminate boundary foreground pixels from original background bleed
+        double fgR = px.r.toDouble();
+        double fgG = px.g.toDouble();
+        double fgB = px.b.toDouble();
+        if (estCnt > 0 && a > 0.25) {
+          fgR = ((fgR - (1.0 - a) * estBgR) / a).clamp(0.0, 255.0);
+          fgG = ((fgG - (1.0 - a) * estBgG) / a).clamp(0.0, 255.0);
+          fgB = ((fgB - (1.0 - a) * estBgB) / a).clamp(0.0, 255.0);
+        }
+
+        final r = (fgR * a + tr * (1.0 - a)).round().clamp(0, 255);
+        final g = (fgG * a + tg * (1.0 - a)).round().clamp(0, 255);
+        final b = (fgB * a + tb * (1.0 - a)).round().clamp(0, 255);
         work.setPixelRgba(x, y, r, g, b, 255);
       }
     }
@@ -619,22 +664,62 @@ Uint8List _renderPhotoWorker(_RenderPhotoRequest req) {
   return Uint8List.fromList(img.encodeJpg(work, quality: req.jpegQuality));
 }
 
-Uint8List _boxBlurMask(Uint8List src, int w, int h, int radius) {
-  if (radius <= 0) return src;
+Uint8List _morphCloseMask(Uint8List src, int w, int h) {
+  final dil = Uint8List(w * h);
+  for (int y = 0; y < h; y++) {
+    for (int x = 0; x < w; x++) {
+      int m = 0;
+      for (int dy = -1; dy <= 1; dy++) {
+        final yy = (y + dy).clamp(0, h - 1);
+        for (int dx = -1; dx <= 1; dx++) {
+          final v = src[yy * w + (x + dx).clamp(0, w - 1)];
+          if (v > m) m = v;
+        }
+      }
+      dil[y * w + x] = m;
+    }
+  }
   final out = Uint8List(w * h);
   for (int y = 0; y < h; y++) {
     for (int x = 0; x < w; x++) {
-      int sum = 0;
-      int cnt = 0;
-      final y0 = math.max(0, y - radius);
-      final y1 = math.min(h - 1, y + radius);
+      int m = 255;
+      for (int dy = -1; dy <= 1; dy++) {
+        final yy = (y + dy).clamp(0, h - 1);
+        for (int dx = -1; dx <= 1; dx++) {
+          final v = dil[yy * w + (x + dx).clamp(0, w - 1)];
+          if (v < m) m = v;
+        }
+      }
+      out[y * w + x] = m;
+    }
+  }
+  return out;
+}
+
+Uint8List _separableBlurMask(Uint8List src, int w, int h, int radius) {
+  if (radius <= 0) return src;
+  final horiz = Uint8List(w * h);
+  for (int y = 0; y < h; y++) {
+    for (int x = 0; x < w; x++) {
+      int sum = 0, cnt = 0;
       final x0 = math.max(0, x - radius);
       final x1 = math.min(w - 1, x + radius);
+      for (int xx = x0; xx <= x1; xx++) {
+        sum += src[y * w + xx];
+        cnt++;
+      }
+      horiz[y * w + x] = (sum / cnt).round();
+    }
+  }
+  final out = Uint8List(w * h);
+  for (int y = 0; y < h; y++) {
+    for (int x = 0; x < w; x++) {
+      int sum = 0, cnt = 0;
+      final y0 = math.max(0, y - radius);
+      final y1 = math.min(h - 1, y + radius);
       for (int yy = y0; yy <= y1; yy++) {
-        for (int xx = x0; xx <= x1; xx++) {
-          sum += src[yy * w + xx];
-          cnt++;
-        }
+        sum += horiz[yy * w + x];
+        cnt++;
       }
       out[y * w + x] = (sum / cnt).round();
     }
@@ -950,8 +1035,11 @@ class PhotoStudioService {
     }
 
     final safeDpi = dpi.clamp(300, 600);
-    final pxW = (plan.photoWidthMm / kMmPerInch * safeDpi).round().clamp(300, 2400);
-    final pxH = (plan.photoHeightMm / kMmPerInch * safeDpi).round().clamp(300, 2400);
+    // Keep crisp print bitmap (at least 600 px width even at 300 DPI for razor-sharp photos)
+    final pxW = (plan.photoWidthMm / kMmPerInch * safeDpi).round().clamp(600, 2400);
+    final pxH = (pxW / (plan.photoWidthMm / math.max(0.1, plan.photoHeightMm)))
+        .round()
+        .clamp(600, 2800);
 
     final renderedBytes = await renderPhotoBytes(
       inputFile: inputFile,
@@ -959,7 +1047,7 @@ class PhotoStudioService {
       mask: mask,
       outputWidthPx: pxW,
       outputHeightPx: pxH,
-      jpegQuality: 96,
+      jpegQuality: 98,
     );
     final pdfImg = pw.MemoryImage(renderedBytes);
 
