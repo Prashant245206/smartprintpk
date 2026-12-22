@@ -449,7 +449,6 @@ Uint8List _renderPhotoWorker(_RenderPhotoRequest req) {
     final mw = req.maskW!;
     final mh = req.maskH!;
     final ma = req.maskAlpha!;
-    final smoothR = (p.edgeSmoothing * 2.0).round();
 
     img.Image? bgImg;
     if (p.bgImagePath != null && File(p.bgImagePath!).existsSync()) {
