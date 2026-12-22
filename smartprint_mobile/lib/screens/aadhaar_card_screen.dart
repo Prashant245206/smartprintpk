@@ -666,29 +666,36 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
           ),
           const SizedBox(height: 12),
 
-          // Live Sheet Preview Card
+          // Live Sheet Preview Card (clean, generous padding)
           Card(
             child: Padding(
-              padding: const EdgeInsets.all(14),
+              padding: const EdgeInsets.all(16),
               child: Column(
                 children: [
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text('Live Print Preview', style: TextStyle(fontWeight: FontWeight.w700)),
-                      Text(
-                        '$_paperSize • ${_landscape ? "Landscape" : "Portrait"} • CR80 Ratio',
-                        style: theme.textTheme.bodySmall?.copyWith(fontSize: 11),
+                      const Text('Live Preview', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: AppTheme.primary.withOpacity(0.1),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          '$_paperSize • ${_landscape ? "Landscape" : "Portrait"}',
+                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppTheme.primary),
+                        ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 16),
                   _buildSheetPreview(),
                 ],
               ),
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 16),
 
           if (_busy) ...[
             const LinearProgressIndicator(),

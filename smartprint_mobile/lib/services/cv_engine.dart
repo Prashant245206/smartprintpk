@@ -188,8 +188,10 @@ class CvEngine {
       }
     }
     final meanGrad = gradSum / math.max(1, (w - 2) * (h - 2));
-    final edgeThresh = math.max(48.0, meanGrad * 2.15);
-    final bgDiffThresh = 26.0;
+    final edgeThresh = preferCardAspect
+        ? math.max(36.0, meanGrad * 1.75)
+        : math.max(48.0, meanGrad * 2.15);
+    final bgDiffThresh = preferCardAspect ? 19.0 : 26.0;
 
     // Find extreme foreground/edge points matching corners (TL, TR, BR, BL)
     // Ignore extreme 1% border to avoid frame artifacts
@@ -281,8 +283,9 @@ class CvEngine {
       return DocumentQuad.fullFrame;
     }
 
-    // Slight safe outward padding (~1.2%) so text/QR edges are never clipped
-    quad = _expandQuad(quad, 0.012);
+    // Tighter safe outward padding for ID cards so extra table background is removed
+    // while keeping text, photo, and QR borders safely inside.
+    quad = _expandQuad(quad, preferCardAspect ? 0.008 : 0.012);
 
     // Compute simple confidence score
     double conf = (strongHits / (w * h * 0.08)).clamp(0.25, 0.95);

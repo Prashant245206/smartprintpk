@@ -8,8 +8,10 @@ import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/app_state.dart';
+import '../services/ai_photo_service.dart';
 import '../services/image_tools_service.dart';
 import '../services/photo_studio_service.dart';
+import '../services/storage_service.dart';
 import '../theme/app_theme.dart';
 import 'bg_refine_screen.dart';
 import 'photo_sheet_preview_screen.dart';
@@ -34,6 +36,8 @@ class PhotoStudioScreen extends StatefulWidget {
 class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
   final _picker = ImagePicker();
   final _studio = PhotoStudioService();
+  final _aiService = AiPhotoService();
+  final _storage = StorageService();
   final _imgTools = ImageToolsService();
   final _customPhotoW = TextEditingController(text: '35');
   final _customPhotoH = TextEditingController(text: '45');
@@ -56,19 +60,19 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
   String? _busyText;
 
   // Crop / Size Preset
-  String _selectedPhotoPresetId = '35x45mm';
+  String _selectedPhotoPresetId = '1.2x1.5in';
   // Sheet Options
   String _selectedPaperId = '4x6';
-  PhotoFinishOption _finish = PhotoFinishOption.glossy;
-  int _copies = 8;
-  double _sheetMarginMm = 5.0;
-  double _sheetSpacingMm = 3.0;
+  PhotoFinishOption _finish = PhotoFinishOption.highGloss;
+  int _copies = 6;
+  double _sheetMarginMm = 4.0;
+  double _sheetSpacingMm = 2.5;
   bool _showCutGuides = true;
-  int _renderDpi = 300;
+  int _renderDpi = 600;
   bool _autoSheetOrient = true;
   bool _sheetLandscape = false;
 
-  static const _quickCopyOptions = [2, 4, 6, 8, 10, 12, 16, 20];
+  static const _quickCopyOptions = [6, 12, 2, 4, 8, 10, 16, 20];
 
   @override
   void dispose() {
@@ -325,6 +329,213 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
     }
   }
 
+  /// Offline Best Quality 1-tap pipeline:
+  /// Face Detection Crop -> On-device Selfie Segmentation (Pure White BG) -> Auto Enhance.
+  Future<void> _runOfflineBestPassport() async {
+    final f = _sourceFile;
+    if (f == null) return;
+    setState(() {
+      _busy = true;
+      _busyText = 'Offline Best: Face crop + White BG + Auto Enhance...';
+    });
+    try {
+      var next = _params;
+      final (pw, ph, _) = _activePhotoSizeMm();
+      final face = await _studio.detectPrimaryFace(f);
+      if (face != null) {
+        next = _studio.applyFaceAwareCrop(next, face, pw / ph);
+      }
+      _personMask ??= await _studio.segmentPerson(f);
+      if (_personMask != null) {
+        next = next.copyWith(
+          removeBackground: true,
+          bgColorArgb: next.bgColorArgb ?? 0xFFFFFFFF,
+          clearBgImage: true,
+          edgeSmoothing: 0.55,
+        );
+      }
+      next = await _studio.computeAutoEnhance(f, next);
+      _commitParams(next);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Offline Best passport enhancement applied!')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Offline processing error: $e')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _busyText = null;
+        });
+      }
+    }
+  }
+
+  /// Opens the optional AI Studio sheet (Google Gemini / OpenAI GPT) with user API key.
+  Future<void> _openAiStudioSheet() async {
+    final f = _sourceFile;
+    if (f == null) return;
+
+    final savedProviderId = await _storage.loadAiProvider();
+    AiProvider provider = savedProviderId == 'openai' ? AiProvider.openai : AiProvider.gemini;
+    final geminiKey = await _storage.loadAiApiKey(AiProvider.gemini.id) ?? '';
+    final openaiKey = await _storage.loadAiApiKey(AiProvider.openai.id) ?? '';
+    final keyCtrl = TextEditingController(
+      text: provider == AiProvider.gemini ? geminiKey : openaiKey,
+    );
+    final promptCtrl = TextEditingController();
+    String bgName = 'pure solid white';
+
+    if (!mounted) return;
+    final run = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => Padding(
+          padding: EdgeInsets.fromLTRB(20, 4, 20, MediaQuery.of(ctx).viewInsets.bottom + 20),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('AI Passport Studio', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 4),
+                Text(
+                  'Uses your own API key (stored encrypted on your phone). Default background: pure white.',
+                  style: Theme.of(ctx).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<AiProvider>(
+                    segments: const [
+                      ButtonSegment(value: AiProvider.gemini, label: Text('Gemini')),
+                      ButtonSegment(value: AiProvider.openai, label: Text('OpenAI GPT')),
+                    ],
+                    selected: {provider},
+                    onSelectionChanged: (s) {
+                      setSheetState(() {
+                        provider = s.first;
+                        keyCtrl.text = provider == AiProvider.gemini ? geminiKey : openaiKey;
+                      });
+                    },
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: keyCtrl,
+                  obscureText: true,
+                  decoration: InputDecoration(
+                    labelText: '${provider.label} API Key',
+                    hintText: provider.keyHint,
+                    prefixIcon: const Icon(Icons.key_rounded),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const Text('Background Color', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  children: const [
+                    ('White', 'pure solid white'),
+                    ('Light Blue', 'clean light blue'),
+                    ('Royal Blue', 'studio royal blue'),
+                    ('Light Grey', 'soft light grey'),
+                  ]
+                      .map((e) => ChoiceChip(
+                            label: Text(e.$1, style: const TextStyle(fontSize: 12)),
+                            selected: bgName == e.$2,
+                            onSelected: (_) => setSheetState(() => bgName = e.$2),
+                          ))
+                      .toList(),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: promptCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Optional extra request',
+                    hintText: 'e.g. Dark formal blazer & white shirt',
+                  ),
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: () async {
+                      await _storage.saveAiProvider(provider.id);
+                      await _storage.saveAiApiKey(provider.id, keyCtrl.text);
+                      if (ctx.mounted) Navigator.pop(ctx, true);
+                    },
+                    icon: const Icon(Icons.auto_awesome),
+                    label: Text('Enhance with ${provider.label}'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if (run != true || !mounted) return;
+    final apiKey = keyCtrl.text.trim();
+    if (apiKey.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Enter a valid ${provider.label} API key first.')),
+      );
+      return;
+    }
+
+    setState(() {
+      _busy = true;
+      _busyText = 'Processing passport photo with ${provider.label}...';
+    });
+    try {
+      final resultFile = await _aiService.editPassportPhoto(
+        inputFile: f,
+        provider: provider,
+        apiKey: apiKey,
+        backgroundName: bgName,
+        extraInstruction: promptCtrl.text.trim(),
+      );
+      _sourceFile = resultFile;
+      _personMask = null;
+      _history.reset();
+      _originalThumb = await resultFile.readAsBytes();
+      final (pw, ph, _) = _activePhotoSizeMm();
+      final face = await _studio.detectPrimaryFace(resultFile);
+      if (face != null) {
+        _history.current = _studio.applyFaceAwareCrop(_params, face, pw / ph);
+      }
+      await _refreshPreview();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('AI passport photo ready via ${provider.label}!')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$e')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _busyText = null;
+        });
+      }
+    }
+  }
+
   Future<void> _openSheetPreview() async {
     final f = _sourceFile;
     if (f == null) return;
@@ -568,10 +779,42 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
                   ),
                 ),
 
+                // 2-Option Smart Processing Bar: Offline Best (ML Kit) vs AI (Gemini / GPT)
+                Container(
+                  color: Theme.of(context).cardTheme.color,
+                  padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.tonalIcon(
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 10),
+                          ),
+                          onPressed: _busy ? null : _runOfflineBestPassport,
+                          icon: const Icon(Icons.verified_rounded, size: 16),
+                          label: const Text('Offline Best', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 10),
+                            backgroundColor: const Color(0xFF6D28D9),
+                          ),
+                          onPressed: _busy ? null : _openAiStudioSheet,
+                          icon: const Icon(Icons.auto_awesome, size: 16),
+                          label: const Text('AI (GPT/Gemini)', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
                 // Quick Import / Rotate bar
                 Container(
                   color: Theme.of(context).cardTheme.color,
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 0),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceAround,
                     children: [
@@ -689,32 +932,35 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
             ],
           ),
         ),
-        const SizedBox(height: 18),
-        FilledButton.icon(
-          style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 16)),
-          onPressed: _importFromGallery,
-          icon: const Icon(Icons.photo_library_rounded),
-          label: const Text('Select Photo from Gallery'),
-        ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 20),
         Row(
           children: [
             Expanded(
-              child: OutlinedButton.icon(
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 18)),
                 onPressed: _importFromCamera,
-                icon: const Icon(Icons.camera_alt_rounded, size: 18),
-                label: const Text('Capture Photo'),
+                icon: const Icon(Icons.camera_alt_rounded, size: 22),
+                label: const Text('Camera', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
               ),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: 12),
             Expanded(
-              child: OutlinedButton.icon(
-                onPressed: _importFromFiles,
-                icon: const Icon(Icons.folder_open_rounded, size: 18),
-                label: const Text('File Manager'),
+              child: FilledButton.tonalIcon(
+                style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 18)),
+                onPressed: _importFromGallery,
+                icon: const Icon(Icons.photo_library_rounded, size: 22),
+                label: const Text('Gallery', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
               ),
             ),
           ],
+        ),
+        const SizedBox(height: 6),
+        Center(
+          child: TextButton.icon(
+            onPressed: _importFromFiles,
+            icon: const Icon(Icons.folder_open_rounded, size: 16),
+            label: const Text('Pick from File Manager', style: TextStyle(fontSize: 12.5)),
+          ),
         ),
         const SizedBox(height: 22),
         const Text('Standard Size Presets', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),

@@ -16,6 +16,8 @@ class StorageService {
   static const _keyPresets = 'print_presets_v1';
   static const _keyLastSettings = 'last_settings_v1';
   static const _keyThemeMode = 'theme_mode_v1';
+  static const _keyAiProvider = 'ai_provider_v1';
+  static const _keyAiKeyPrefix = 'ai_api_key_';
   static const _keyTokenPrefix = 'receiver_token_';
 
   final FlutterSecureStorage _secure = const FlutterSecureStorage();
@@ -208,5 +210,30 @@ class StorageService {
   Future<void> saveThemeMode(String mode) async {
     final prefs = await _getPrefs();
     await prefs.setString(_keyThemeMode, mode);
+  }
+
+  // ---- Optional Cloud AI Provider & Encrypted API Keys (Photo Studio) ----
+
+  Future<String> loadAiProvider() async {
+    final prefs = await _getPrefs();
+    return prefs.getString(_keyAiProvider) ?? 'gemini';
+  }
+
+  Future<void> saveAiProvider(String provider) async {
+    final prefs = await _getPrefs();
+    await prefs.setString(_keyAiProvider, provider);
+  }
+
+  Future<String?> loadAiApiKey(String provider) async {
+    return _secure.read(key: '$_keyAiKeyPrefix$provider');
+  }
+
+  Future<void> saveAiApiKey(String provider, String apiKey) async {
+    final trimmed = apiKey.trim();
+    if (trimmed.isEmpty) {
+      await _secure.delete(key: '$_keyAiKeyPrefix$provider');
+    } else {
+      await _secure.write(key: '$_keyAiKeyPrefix$provider', value: trimmed);
+    }
   }
 }
