@@ -363,9 +363,11 @@ class _SmartCameraScreenState extends State<SmartCameraScreen> {
                       ),
                     ),
                     // Controls: Zoom + Exposure + Shutter
-                    Container(
-                      color: const Color(0xFF0A0F1E),
-                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 22),
+                    SafeArea(
+                      top: false,
+                      child: Container(
+                        color: const Color(0xFF0A0F1E),
+                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -469,6 +471,7 @@ class _SmartCameraScreenState extends State<SmartCameraScreen> {
                             ],
                           ),
                         ],
+                      ),
                       ),
                     ),
                   ],

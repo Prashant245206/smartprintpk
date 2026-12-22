@@ -68,8 +68,10 @@ class _PrintSettingsScreenState extends State<PrintSettingsScreen> {
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
+      body: SafeArea(
+        top: false,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
         children: [
           Card(
             child: Padding(
@@ -383,6 +385,7 @@ class _PrintSettingsScreenState extends State<PrintSettingsScreen> {
             label: Text(state.isSubmitting ? 'Uploading...' : 'Send to Printer'),
           ),
         ],
+        ),
       ),
     );
   }

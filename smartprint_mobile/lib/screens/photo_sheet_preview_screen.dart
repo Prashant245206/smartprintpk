@@ -296,9 +296,11 @@ class _PhotoSheetPreviewScreenState extends State<PhotoSheetPreviewScreen> {
             ),
           ),
 
-          // Bottom Print Control Bar
-          Container(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 22),
+          // Bottom Print Control Bar (protected by SafeArea)
+          SafeArea(
+            top: false,
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
             decoration: BoxDecoration(
               color: Theme.of(context).cardTheme.color,
               border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
@@ -359,6 +361,7 @@ class _PhotoSheetPreviewScreenState extends State<PhotoSheetPreviewScreen> {
                   ],
                 ),
               ],
+            ),
             ),
           ),
         ],

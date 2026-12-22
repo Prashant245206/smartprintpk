@@ -668,8 +668,10 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
             ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 10, 16, 32),
+      body: SafeArea(
+        top: false,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 32),
         children: [
           // 1. LARGE SPACIOUS UPLOAD SECTION ON TOP
           Row(
@@ -895,6 +897,7 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
             ),
           ),
         ],
+        ),
       ),
     );
   }

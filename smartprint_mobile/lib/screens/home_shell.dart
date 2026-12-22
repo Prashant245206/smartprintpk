@@ -32,9 +32,11 @@ class _HomeShellState extends State<HomeShell> {
 
     return Scaffold(
       body: IndexedStack(index: _index, children: screens),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _index,
-        onDestinationSelected: _jumpTo,
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: NavigationBar(
+          selectedIndex: _index,
+          onDestinationSelected: _jumpTo,
         destinations: [
           const NavigationDestination(
             icon: Icon(Icons.home_outlined),
@@ -67,6 +69,7 @@ class _HomeShellState extends State<HomeShell> {
             label: 'Settings',
           ),
         ],
+        ),
       ),
     );
   }

@@ -202,6 +202,7 @@ class _EAadhaarScreenState extends State<EAadhaarScreen> {
           imageFile: page,
           title: isFront ? 'Crop e-Aadhaar Front' : 'Crop e-Aadhaar Back',
           preferCardAspect: true,
+          lockRectangle: true,
           initialQuad: isFront ? _defaultFrontQuad : _defaultBackQuad,
         ),
       ),
@@ -392,8 +393,10 @@ class _EAadhaarScreenState extends State<EAadhaarScreen> {
     final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(title: const Text('e-Aadhaar PDF Print')),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 10, 16, 30),
+      body: SafeArea(
+        top: false,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 30),
         children: [
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
@@ -517,6 +520,7 @@ class _EAadhaarScreenState extends State<EAadhaarScreen> {
             ),
           ],
         ],
+        ),
       ),
     );
   }

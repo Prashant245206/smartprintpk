@@ -203,9 +203,11 @@ class _BgRefineScreenState extends State<BgRefineScreen> {
                     ),
                   ),
                 ),
-                Container(
-                  color: const Color(0xFF0E1525),
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 22),
+                SafeArea(
+                  top: false,
+                  child: Container(
+                    color: const Color(0xFF0E1525),
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -240,6 +242,7 @@ class _BgRefineScreenState extends State<BgRefineScreen> {
                         ],
                       ),
                     ],
+                  ),
                   ),
                 ),
               ],

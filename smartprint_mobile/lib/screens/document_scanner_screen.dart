@@ -308,8 +308,10 @@ class _DocumentScannerScreenState extends State<DocumentScannerScreen> {
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
+      body: SafeArea(
+        top: false,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
         children: [
           if (_pages.isEmpty) ...[
             Card(
@@ -663,6 +665,7 @@ class _DocumentScannerScreenState extends State<DocumentScannerScreen> {
             ),
           ],
         ],
+        ),
       ),
     );
   }

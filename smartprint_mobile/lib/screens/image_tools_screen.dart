@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import '../providers/app_state.dart';
 import '../services/image_tools_service.dart';
 import '../theme/app_theme.dart';
+import 'perspective_crop_screen.dart';
 import 'print_settings_screen.dart';
 
 class ImageToolsScreen extends StatefulWidget {
@@ -70,8 +71,16 @@ class _ImageToolsScreenState extends State<ImageToolsScreen> {
   }
 
   Future<void> _cropAt(int idx) async {
-    final cropped = await _service.cropImage(_photos[idx]);
-    if (cropped != null) setState(() => _photos[idx] = cropped);
+    final cropped = await Navigator.of(context).push<File>(
+      MaterialPageRoute(
+        builder: (_) => PerspectiveCropScreen(
+          imageFile: _photos[idx],
+          title: 'Crop Photo',
+          lockRectangle: true,
+        ),
+      ),
+    );
+    if (cropped != null && mounted) setState(() => _photos[idx] = cropped);
   }
 
   Future<void> _rotateAt(int idx) async {
@@ -149,8 +158,10 @@ class _ImageToolsScreenState extends State<ImageToolsScreen> {
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
+      body: SafeArea(
+        top: false,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
         children: [
           // Live WYSIWYG Sheet Preview
           Card(
@@ -528,6 +539,7 @@ class _ImageToolsScreenState extends State<ImageToolsScreen> {
             ),
           ],
         ],
+        ),
       ),
     );
   }

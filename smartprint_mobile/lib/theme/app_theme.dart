@@ -8,11 +8,11 @@ class AppTheme {
   static const Color accentViolet = Color(0xFF6D28D9);
   static const Color accentAmber = Color(0xFFD97706);
 
-  static const Color bgLight = Color(0xFFF6F8FC);
+  static const Color bgLight = Color(0xFFF4F7FB);
   static const Color surfaceLight = Color(0xFFFFFFFF);
-  static const Color borderLight = Color(0xFFE5EAF2);
+  static const Color borderLight = Color(0xFFDCE3EE);
   static const Color textPrimaryLight = Color(0xFF0F172A);
-  static const Color textMutedLight = Color(0xFF64748B);
+  static const Color textMutedLight = Color(0xFF475569);
 
   static const Color bgDark = Color(0xFF090E1A);
   static const Color cardDark = Color(0xFF111827);
@@ -43,13 +43,28 @@ class AppTheme {
   );
 
   static ThemeData lightTheme() {
-    final scheme = ColorScheme.fromSeed(
+    final base = ColorScheme.fromSeed(
       seedColor: primary,
       brightness: Brightness.light,
+    );
+    final scheme = base.copyWith(
+      primary: primary,
+      onPrimary: Colors.white,
+      primaryContainer: const Color(0xFFDBEAFE),
+      onPrimaryContainer: const Color(0xFF0F172A),
+      secondary: const Color(0xFF0284C7),
+      onSecondary: Colors.white,
+      secondaryContainer: const Color(0xFFE0F2FE),
+      onSecondaryContainer: const Color(0xFF0F172A),
       surface: surfaceLight,
+      onSurface: textPrimaryLight,
+      onSurfaceVariant: textMutedLight,
+      surfaceContainerHighest: const Color(0xFFE2E8F0),
+      outline: const Color(0xFF94A3B8),
     );
     return ThemeData(
       useMaterial3: true,
+      brightness: Brightness.light,
       colorScheme: scheme,
       scaffoldBackgroundColor: bgLight,
       textTheme: const TextTheme(
@@ -59,14 +74,27 @@ class AppTheme {
           letterSpacing: -0.3,
           color: textPrimaryLight,
         ),
+        titleLarge: TextStyle(
+          fontSize: 18,
+          fontWeight: FontWeight.w700,
+          color: textPrimaryLight,
+        ),
         titleMedium: TextStyle(
           fontSize: 16,
           fontWeight: FontWeight.w700,
           letterSpacing: -0.1,
           color: textPrimaryLight,
         ),
+        titleSmall: TextStyle(
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+          color: textPrimaryLight,
+        ),
+        bodyLarge: TextStyle(fontSize: 15, color: textPrimaryLight),
         bodyMedium: TextStyle(fontSize: 14, color: textPrimaryLight),
         bodySmall: TextStyle(fontSize: 12, color: textMutedLight),
+        labelLarge: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: textPrimaryLight),
+        labelMedium: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: textPrimaryLight),
       ),
       appBarTheme: const AppBarTheme(
         elevation: 0,
@@ -74,6 +102,7 @@ class AppTheme {
         centerTitle: false,
         backgroundColor: bgLight,
         foregroundColor: textPrimaryLight,
+        iconTheme: IconThemeData(color: textPrimaryLight),
         titleTextStyle: TextStyle(
           fontSize: 19,
           fontWeight: FontWeight.w800,
@@ -90,22 +119,67 @@ class AppTheme {
           side: const BorderSide(color: borderLight),
         ),
       ),
+      listTileTheme: const ListTileThemeData(
+        textColor: textPrimaryLight,
+        iconColor: textMutedLight,
+      ),
+      tabBarTheme: const TabBarTheme(
+        labelColor: primary,
+        unselectedLabelColor: textMutedLight,
+        indicatorColor: primary,
+      ),
       navigationBarTheme: NavigationBarThemeData(
-        height: 68,
+        height: 64,
         elevation: 0,
         backgroundColor: surfaceLight,
-        indicatorColor: primary.withOpacity(0.12),
-        labelTextStyle: WidgetStateProperty.all(
-          const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
-        ),
+        indicatorColor: const Color(0xFFDBEAFE),
+        iconTheme: WidgetStateProperty.resolveWith((states) {
+          final selected = states.contains(WidgetState.selected);
+          return IconThemeData(
+            color: selected ? primaryDeep : textMutedLight,
+          );
+        }),
+        labelTextStyle: WidgetStateProperty.resolveWith((states) {
+          final selected = states.contains(WidgetState.selected);
+          return TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w700,
+            color: selected ? primaryDeep : textMutedLight,
+          );
+        }),
       ),
       chipTheme: ChipThemeData(
+        backgroundColor: const Color(0xFFF1F5F9),
+        selectedColor: const Color(0xFFDBEAFE),
+        secondarySelectedColor: const Color(0xFFDBEAFE),
+        disabledColor: const Color(0xFFE2E8F0),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         side: const BorderSide(color: borderLight),
-        labelStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+        labelStyle: const TextStyle(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w600,
+          color: textPrimaryLight,
+        ),
+        secondaryLabelStyle: const TextStyle(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w700,
+          color: primaryDeep,
+        ),
+        checkmarkColor: primaryDeep,
+      ),
+      segmentedButtonTheme: SegmentedButtonThemeData(
+        style: SegmentedButton.styleFrom(
+          foregroundColor: textPrimaryLight,
+          selectedForegroundColor: primaryDeep,
+          selectedBackgroundColor: const Color(0xFFDBEAFE),
+          backgroundColor: surfaceLight,
+          side: const BorderSide(color: borderLight),
+        ),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
+          backgroundColor: primary,
+          foregroundColor: Colors.white,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
           padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
           textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
@@ -113,18 +187,47 @@ class AppTheme {
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
+          foregroundColor: textPrimaryLight,
+          backgroundColor: surfaceLight,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
           side: const BorderSide(color: borderLight),
         ),
       ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(foregroundColor: primaryDeep),
+      ),
+      dialogTheme: DialogTheme(
+        backgroundColor: surfaceLight,
+        titleTextStyle: const TextStyle(
+          fontSize: 18,
+          fontWeight: FontWeight.w700,
+          color: textPrimaryLight,
+        ),
+        contentTextStyle: const TextStyle(fontSize: 14, color: textPrimaryLight),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      ),
+      bottomSheetTheme: const BottomSheetThemeData(
+        backgroundColor: surfaceLight,
+        surfaceTintColor: Colors.transparent,
+      ),
+      popupMenuTheme: const PopupMenuThemeData(
+        color: surfaceLight,
+        textStyle: TextStyle(color: textPrimaryLight, fontSize: 14),
+      ),
       dividerTheme: const DividerThemeData(color: borderLight, thickness: 1),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: const Color(0xFFF1F5F9),
+        fillColor: const Color(0xFFEFF3F8),
+        labelStyle: const TextStyle(color: textMutedLight),
+        hintStyle: const TextStyle(color: Color(0xFF94A3B8)),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(13),
-          borderSide: BorderSide.none,
+          borderSide: const BorderSide(color: borderLight),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(13),
+          borderSide: const BorderSide(color: borderLight),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(13),
@@ -140,13 +243,23 @@ class AppTheme {
   }
 
   static ThemeData darkTheme() {
-    final scheme = ColorScheme.fromSeed(
+    final base = ColorScheme.fromSeed(
       seedColor: primary,
       brightness: Brightness.dark,
+    );
+    final scheme = base.copyWith(
+      primary: primaryLight,
+      onPrimary: const Color(0xFF090E1A),
+      primaryContainer: const Color(0xFF1E3A8A),
+      onPrimaryContainer: Colors.white,
       surface: cardDark,
+      onSurface: Colors.white,
+      onSurfaceVariant: textMutedDark,
+      surfaceContainerHighest: cardElevatedDark,
     );
     return ThemeData(
       useMaterial3: true,
+      brightness: Brightness.dark,
       colorScheme: scheme,
       scaffoldBackgroundColor: bgDark,
       textTheme: const TextTheme(
@@ -156,12 +269,15 @@ class AppTheme {
           letterSpacing: -0.3,
           color: Colors.white,
         ),
+        titleLarge: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: Colors.white),
         titleMedium: TextStyle(
           fontSize: 16,
           fontWeight: FontWeight.w700,
           letterSpacing: -0.1,
           color: Colors.white,
         ),
+        titleSmall: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Colors.white),
+        bodyLarge: TextStyle(fontSize: 15, color: Colors.white),
         bodyMedium: TextStyle(fontSize: 14, color: Colors.white),
         bodySmall: TextStyle(fontSize: 12, color: textMutedDark),
       ),
@@ -188,18 +304,32 @@ class AppTheme {
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        height: 68,
+        height: 64,
         elevation: 0,
         backgroundColor: const Color(0xFF0C1221),
-        indicatorColor: primary.withOpacity(0.24),
-        labelTextStyle: WidgetStateProperty.all(
-          const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
-        ),
+        indicatorColor: primary.withOpacity(0.26),
+        iconTheme: WidgetStateProperty.resolveWith((states) {
+          final selected = states.contains(WidgetState.selected);
+          return IconThemeData(color: selected ? primaryLight : textMutedDark);
+        }),
+        labelTextStyle: WidgetStateProperty.resolveWith((states) {
+          final selected = states.contains(WidgetState.selected);
+          return TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w700,
+            color: selected ? primaryLight : textMutedDark,
+          );
+        }),
       ),
       chipTheme: ChipThemeData(
+        backgroundColor: cardElevatedDark,
+        selectedColor: const Color(0xFF1E3A8A),
+        secondarySelectedColor: const Color(0xFF1E3A8A),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         side: const BorderSide(color: borderDark),
-        labelStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+        labelStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Colors.white),
+        secondaryLabelStyle:
+            const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: primaryLight),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
@@ -212,6 +342,7 @@ class AppTheme {
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
+          foregroundColor: Colors.white,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
           side: const BorderSide(color: borderDark),

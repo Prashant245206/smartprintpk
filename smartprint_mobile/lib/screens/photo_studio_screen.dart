@@ -742,9 +742,11 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
           ],
         ],
       ),
-      body: _sourceFile == null
-          ? _buildUploadLanding(context)
-          : Column(
+      body: SafeArea(
+        top: false,
+        child: _sourceFile == null
+            ? _buildUploadLanding(context)
+            : Column(
               children: [
                 if (_busy) const LinearProgressIndicator(),
                 if (_busy && _busyText != null)
@@ -753,19 +755,29 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
                     child: Text(_busyText!, style: Theme.of(context).textTheme.bodySmall),
                   ),
 
-                // Top Live Photo Canvas
-                Expanded(
-                  flex: 5,
+                // Top Live Photo Canvas (balanced height so controls + bottom CTA always fit cleanly)
+                SizedBox(
+                  height: math.min(240.0, MediaQuery.sizeOf(context).height * 0.29),
+                  width: double.infinity,
                   child: Container(
-                    width: double.infinity,
                     color: const Color(0xFF0A0F1E),
-                    padding: const EdgeInsets.all(14),
+                    padding: const EdgeInsets.all(10),
                     child: Center(
                       child: AspectRatio(
                         aspectRatio: photoW / math.max(0.1, photoH),
                         child: GestureDetector(
                           onLongPressStart: (_) => setState(() => _showOriginal = true),
                           onLongPressEnd: (_) => setState(() => _showOriginal = false),
+                          onPanUpdate: (d) {
+                            final maxX = math.max(0.0, 1.0 - _params.cropW);
+                            final maxY = math.max(0.0, 1.0 - _params.cropH);
+                            if (maxX <= 0.001 && maxY <= 0.001) return;
+                            final nx = (_params.cropX - d.delta.dx * 0.0025).clamp(0.0, maxX).toDouble();
+                            final ny = (_params.cropY - d.delta.dy * 0.0025).clamp(0.0, maxY).toDouble();
+                            _history.current = _params.copyWith(cropX: nx, cropY: ny);
+                            setState(() {});
+                          },
+                          onPanEnd: (_) => _refreshPreview(),
                           child: Container(
                             decoration: BoxDecoration(
                               color: Colors.white,
@@ -841,6 +853,7 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
                           style: FilledButton.styleFrom(
                             padding: const EdgeInsets.symmetric(vertical: 10),
                             backgroundColor: const Color(0xFF6D28D9),
+                            foregroundColor: Colors.white,
                           ),
                           onPressed: _busy ? null : () => _runSavedAiOrSheet(),
                           icon: const Icon(Icons.auto_awesome, size: 16),
@@ -912,7 +925,6 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
 
                 // Active Tool Controls Panel
                 Expanded(
-                  flex: 4,
                   child: Container(
                     color: Theme.of(context).scaffoldBackgroundColor,
                     child: ListView(
@@ -928,9 +940,9 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
                   ),
                 ),
 
-                // Bottom CTA -> Live Sheet Preview
+                // Bottom CTA -> Live Sheet Preview (protected from Android nav bar)
                 Container(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 18),
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
                   decoration: BoxDecoration(
                     color: Theme.of(context).cardTheme.color,
                     border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
@@ -949,6 +961,7 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
                 ),
               ],
             ),
+      ),
     );
   }
 
