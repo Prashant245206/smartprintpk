@@ -446,8 +446,8 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
         );
         break;
       case IdCardLayout.customPosition:
-        final ox = (_customOffsetXMm * mmToPx).clamp(0.0, math.max(0.0, availW - (cw * 2 + gapPx)));
-        final oy = (_customOffsetYMm * mmToPx).clamp(0.0, math.max(0.0, availH - ch));
+        final ox = (_customOffsetXMm * mmToPx).clamp(0.0, math.max(0.0, availW - (cw * 2 + gapPx))).toDouble();
+        final oy = (_customOffsetYMm * mmToPx).clamp(0.0, math.max(0.0, availH - ch)).toDouble();
         content = Stack(
           children: [
             Positioned(

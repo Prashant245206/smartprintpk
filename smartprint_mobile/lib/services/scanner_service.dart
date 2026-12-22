@@ -805,8 +805,8 @@ class ScannerService {
               );
 
             case IdCardLayout.customPosition:
-              final ox = (customOffsetXMm * PdfPageFormat.mm).clamp(0.0, math.max(0.0, availW - (cardW * 2 + gapPt)));
-              final oy = (customOffsetYMm * PdfPageFormat.mm).clamp(0.0, math.max(0.0, availH - cardH));
+              final ox = (customOffsetXMm * PdfPageFormat.mm).clamp(0.0, math.max(0.0, availW - (cardW * 2 + gapPt))).toDouble();
+              final oy = (customOffsetYMm * PdfPageFormat.mm).clamp(0.0, math.max(0.0, availH - cardH)).toDouble();
               return pw.Stack(
                 children: [
                   pw.Positioned(
