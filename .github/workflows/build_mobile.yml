@@ -50,11 +50,15 @@ jobs:
           mkdir -p android/app/src/main/kotlin/com/smartprint/mobile
           cp /tmp/sp_backup/MainActivity.kt android/app/src/main/kotlin/com/smartprint/mobile/MainActivity.kt
 
-      - name: Ensure gradle.properties & Gradle wrapper version (8.7)
+      - name: Ensure gradle.properties, AGP 8.6.0 & Gradle wrapper version (8.9)
         run: |
-          sed -i 's/gradle-8\.[0-3]-all\.zip/gradle-8.7-all.zip/g' android/gradle/wrapper/gradle-wrapper.properties
-          sed -i 's/gradle-8\.[0-3]-bin\.zip/gradle-8.7-bin.zip/g' android/gradle/wrapper/gradle-wrapper.properties
+          sed -i 's/gradle-8\.[0-8]-all\.zip/gradle-8.9-all.zip/g' android/gradle/wrapper/gradle-wrapper.properties
+          sed -i 's/gradle-8\.[0-8]-bin\.zip/gradle-8.9-bin.zip/g' android/gradle/wrapper/gradle-wrapper.properties
+          sed -i 's/gradle-8\.[0-8]\.[0-9]-all\.zip/gradle-8.9-all.zip/g' android/gradle/wrapper/gradle-wrapper.properties
+          sed -i 's/gradle-8\.[0-8]\.[0-9]-bin\.zip/gradle-8.9-bin.zip/g' android/gradle/wrapper/gradle-wrapper.properties
+          sed -i 's/id "com.android.application" version "8\.[0-5]\.[0-9]"/id "com.android.application" version "8.6.0"/g' android/settings.gradle || true
           grep distributionUrl android/gradle/wrapper/gradle-wrapper.properties
+          grep "com.android.application" android/settings.gradle || true
           cat <<'EOF' > android/gradle.properties
           org.gradle.jvmargs=-Xmx4G -XX:+HeapDumpOnOutOfMemoryError
           android.useAndroidX=true

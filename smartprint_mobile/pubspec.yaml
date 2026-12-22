@@ -43,7 +43,6 @@ dev_dependencies:
 
 dependency_overrides:
   image_cropper_platform_interface: 6.1.0
-  camera_android_camerax: 0.6.10+2
 
 flutter:
   uses-material-design: true
