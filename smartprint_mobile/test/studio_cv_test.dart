@@ -3,6 +3,7 @@ import 'package:smartprint_mobile/models/document_item.dart';
 import 'package:smartprint_mobile/models/printer_info.dart';
 import 'package:smartprint_mobile/services/cv_engine.dart';
 import 'package:smartprint_mobile/services/photo_studio_service.dart';
+import 'package:smartprint_mobile/services/scanner_service.dart';
 
 void main() {
   test('CvEngine computeHomography maps destination rectangle corners to source quad accurately', () {
@@ -156,5 +157,13 @@ void main() {
     });
     expect(legacy.category, 'aadhaar');
     expect(legacy.categoryLabel, 'ID Card');
+  });
+
+  test('e-Aadhaar shop strip constants match 6.7 x 2.23 inches exactly', () {
+    expect(kEAadhaarStripWidthIn, 6.7);
+    expect(kEAadhaarStripHeightIn, 2.23);
+    expect(kEAadhaarStripWidthMm, closeTo(170.18, 0.05));
+    expect(kEAadhaarStripHeightMm, closeTo(56.64, 0.05));
+    expect(kEAadhaarStripAspect, closeTo(3.004, 0.01));
   });
 }

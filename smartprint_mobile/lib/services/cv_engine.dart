@@ -501,6 +501,25 @@ class CvEngine {
     final sh = src.height.toDouble();
     final ordered = quad.normalizedOrder();
 
+    // Fast-path exact upright rectangle crop (< 15ms, avoids expensive per-pixel warp)
+    final isAxisRect = (ordered.tl.y - ordered.tr.y).abs() < 0.008 &&
+        (ordered.bl.y - ordered.br.y).abs() < 0.008 &&
+        (ordered.tl.x - ordered.bl.x).abs() < 0.008 &&
+        (ordered.tr.x - ordered.br.x).abs() < 0.008;
+    if (isAxisRect) {
+      final rx = (math.min(ordered.tl.x, ordered.bl.x) * (sw - 1)).round().clamp(0, src.width - 2);
+      final ry = (math.min(ordered.tl.y, ordered.tr.y) * (sh - 1)).round().clamp(0, src.height - 2);
+      final rx2 = (math.max(ordered.tr.x, ordered.br.x) * (sw - 1)).round().clamp(rx + 2, src.width);
+      final ry2 = (math.max(ordered.bl.y, ordered.br.y) * (sh - 1)).round().clamp(ry + 2, src.height);
+      var cropped = img.copyCrop(src, x: rx, y: ry, width: rx2 - rx, height: ry2 - ry);
+      if (math.max(cropped.width, cropped.height) > maxDimension) {
+        cropped = cropped.width >= cropped.height
+            ? img.copyResize(cropped, width: maxDimension, interpolation: img.Interpolation.linear)
+            : img.copyResize(cropped, height: maxDimension, interpolation: img.Interpolation.linear);
+      }
+      return cropped;
+    }
+
     final srcPx = [
       NormPoint(ordered.tl.x * (sw - 1), ordered.tl.y * (sh - 1)),
       NormPoint(ordered.tr.x * (sw - 1), ordered.tr.y * (sh - 1)),

@@ -200,8 +200,8 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
               ),
               _ToolCard(
                 icon: Icons.picture_as_pdf_rounded,
-                title: 'e-Aadhaar PDF Print',
-                subtitle: 'Unlock, crop & HQ print',
+                title: 'e-Aadhaar Print',
+                subtitle: '6.7×2.23" strip & HQ print',
                 color: const Color(0xFF0D9488),
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(builder: (_) => const EAadhaarScreen()),

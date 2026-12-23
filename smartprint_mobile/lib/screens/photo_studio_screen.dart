@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -13,19 +14,16 @@ import '../services/image_tools_service.dart';
 import '../services/photo_studio_service.dart';
 import '../services/storage_service.dart';
 import '../theme/app_theme.dart';
-import 'bg_refine_screen.dart';
+import 'perspective_crop_screen.dart';
 import 'photo_sheet_preview_screen.dart';
 import 'smart_camera_screen.dart';
 
-/// SmartPrint Photo Studio — Complete UPLOAD → EDIT → PRINT passport & ID studio.
-/// - Import from Gallery, Camera, or File Manager; rotate & replace
-/// - On-device AI Background Removal (ML Kit Selfie Segmentation) + manual edge brush
-/// - On-device Face Detection & Landmark Alignment (ML Kit Face Detection)
-/// - Configurable presets: 1×1.25", 1.2×1.5", 1.5×2", 35×45 mm, 2×2", Custom
-/// - Non-destructive Undo / Redo / Reset / Before-After comparison
-/// - Auto Enhance + 12 manual tone/color/detail controls
-/// - Border & Frame editor + Multi-copy exact-mm sheet packing (2..20+ copies)
-/// - Real printer driver media mapping (Glossy/Matte/Semi-gloss/High-gloss)
+/// Fast, crash-proof Passport & ID Photo Studio:
+/// - Camera or Gallery import (safe Isolate downscaling prevents OOM on high-MP cameras)
+/// - AI Background Removal & Studio Enhancement (Gemini / OpenAI GPT using one-time Settings key)
+/// - Precision 1.2x1.5in / 35x45mm / 2x2in / Custom crop with finger pan + magnifier crop screen
+/// - Auto Enhance + manual controls + Borders
+/// - 6 / 12+ copies on 4x6, 5x7, A4, A5 at 300/600 DPI High-Gloss Quality
 class PhotoStudioScreen extends StatefulWidget {
   const PhotoStudioScreen({super.key});
 
@@ -39,29 +37,27 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
   final _aiService = AiPhotoService();
   final _storage = StorageService();
   final _imgTools = ImageToolsService();
-  final _customPhotoW = TextEditingController(text: '35');
-  final _customPhotoH = TextEditingController(text: '45');
+  final _customPhotoW = TextEditingController(text: '30.5');
+  final _customPhotoH = TextEditingController(text: '38.1');
   final _customPaperW = TextEditingController(text: '101.6');
   final _customPaperH = TextEditingController(text: '152.4');
-  final _customCopiesCtrl = TextEditingController(text: '8');
+  final _customCopiesCtrl = TextEditingController(text: '6');
 
   File? _sourceFile;
-  PersonAlphaMask? _personMask;
   Uint8List? _renderedPreview;
   Uint8List? _originalThumb;
+  Timer? _debounceRender;
 
   final PhotoEditHistory _history = PhotoEditHistory();
   PhotoEditParams get _params => _history.current;
 
-  int _toolTab = 0; // 0=BG, 1=Crop, 2=Enhance, 3=Border, 4=Copies
+  int _toolTab = 0; // 0=Crop & Size, 1=Enhance, 2=Border, 3=Copies
   bool _showOriginal = false;
   bool _showGuides = true;
   bool _busy = false;
   String? _busyText;
 
-  // Crop / Size Preset
   String _selectedPhotoPresetId = '1.2x1.5in';
-  // Sheet Options
   String _selectedPaperId = '4x6';
   PhotoFinishOption _finish = PhotoFinishOption.highGloss;
   int _copies = 6;
@@ -76,6 +72,7 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
 
   @override
   void dispose() {
+    _debounceRender?.cancel();
     _customPhotoW.dispose();
     _customPhotoH.dispose();
     _customPaperW.dispose();
@@ -86,8 +83,8 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
 
   (double w, double h, String label) _activePhotoSizeMm() {
     if (_selectedPhotoPresetId == 'custom') {
-      final w = (double.tryParse(_customPhotoW.text.trim()) ?? 35.0).clamp(15.0, 180.0);
-      final h = (double.tryParse(_customPhotoH.text.trim()) ?? 45.0).clamp(15.0, 240.0);
+      final w = (double.tryParse(_customPhotoW.text.trim()) ?? 30.48).clamp(15.0, 180.0);
+      final h = (double.tryParse(_customPhotoH.text.trim()) ?? 38.1).clamp(15.0, 240.0);
       return (w, h, '${w.toStringAsFixed(0)} × ${h.toStringAsFixed(0)} mm');
     }
     final preset = PassportPhotoPreset.defaults.firstWhere(
@@ -111,7 +108,7 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
   }
 
   Future<void> _importFromGallery() async {
-    final picked = await _picker.pickImage(source: ImageSource.gallery, imageQuality: 100);
+    final picked = await _picker.pickImage(source: ImageSource.gallery, imageQuality: 96);
     if (picked != null) await _loadPhoto(File(picked.path));
   }
 
@@ -137,21 +134,21 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
     }
   }
 
-  Future<void> _loadPhoto(File file) async {
+  Future<void> _loadPhoto(File rawFile) async {
     setState(() {
-      _sourceFile = file;
-      _personMask = null;
-      _history.reset();
       _busy = true;
-      _busyText = 'Loading original photo...';
+      _busyText = 'Optimizing photo safely...';
     });
     try {
-      final bytes = await file.readAsBytes();
-      _originalThumb = bytes;
-      // Keep FULL photo initially (no forced auto-crop on upload!).
-      // User chooses Auto Face Crop, Offline Best, AI (GPT/Gemini), or manual crop.
-      final decoded = await decodeImageFromList(bytes);
-      final srcAspect = decoded.width / math.max(1.0, decoded.height.toDouble());
+      // Safe off-thread normalization (prevents OOM crashes on high-MP phone photos)
+      final norm = await _studio.normalizeForStudio(rawFile, maxDimension: 1600);
+      final normBytes = await norm.file.readAsBytes();
+      _sourceFile = norm.file;
+      _originalThumb = normBytes;
+      _history.reset();
+
+      // Keep full uncropped framing matching target aspect (no surprise crop on upload!)
+      final srcAspect = norm.width / math.max(1.0, norm.height.toDouble());
       final (pw, ph, _) = _activePhotoSizeMm();
       final targetAspect = pw / math.max(0.1, ph);
       double w = 1.0, h = 1.0;
@@ -167,8 +164,10 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
         cropH: h,
       );
       await _refreshPreview();
-    } catch (_) {
-      await _refreshPreview();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Unable to load photo: $e')));
+      }
     } finally {
       if (mounted) {
         setState(() {
@@ -189,7 +188,6 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
     try {
       final rot = await _imgTools.rotateImage(f, 90);
       _sourceFile = rot;
-      _personMask = null;
       _originalThumb = await rot.readAsBytes();
       await _refreshPreview();
     } finally {
@@ -202,124 +200,49 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
     }
   }
 
+  Future<void> _openPrecisionCrop() async {
+    final f = _sourceFile;
+    if (f == null) return;
+    final cropped = await Navigator.of(context).push<File>(
+      MaterialPageRoute(
+        builder: (_) => PerspectiveCropScreen(
+          imageFile: f,
+          title: 'Crop Portrait',
+          lockRectangle: true,
+        ),
+      ),
+    );
+    if (cropped != null && mounted) {
+      await _loadPhoto(cropped);
+    }
+  }
+
   Future<void> _refreshPreview() async {
     final f = _sourceFile;
     if (f == null) return;
     final (pw, ph, _) = _activePhotoSizeMm();
     final aspect = pw / math.max(0.1, ph);
-    const prevW = 540;
-    final prevH = (prevW / aspect).round().clamp(240, 860);
+    const prevW = 420;
+    final prevH = (prevW / aspect).round().clamp(200, 680);
     final bytes = await _studio.renderPhotoBytes(
       inputFile: f,
       params: _params,
-      mask: _personMask,
       outputWidthPx: prevW,
       outputHeightPx: prevH,
-      jpegQuality: 88,
+      jpegQuality: 86,
     );
     if (mounted) setState(() => _renderedPreview = bytes);
   }
 
-  void _commitParams(PhotoEditParams next, {bool render = true}) {
+  void _commitParams(PhotoEditParams next, {bool render = true, bool debounce = false}) {
     _history.push(next);
     setState(() {});
-    if (render) _refreshPreview();
-  }
-
-  Future<void> _runAiBackgroundRemoval({int? bgColorArgb}) async {
-    final f = _sourceFile;
-    if (f == null) return;
-    setState(() {
-      _busy = true;
-      _busyText = 'Running on-device AI segmentation...';
-    });
-    try {
-      _personMask ??= await _studio.segmentPerson(f);
-      if (_personMask == null) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Could not detect a person clearly in this photo.')),
-          );
-        }
-        return;
-      }
-      _commitParams(_params.copyWith(
-        removeBackground: true,
-        bgColorArgb: bgColorArgb ?? _params.bgColorArgb ?? 0xFFFFFFFF,
-        clearBgImage: bgColorArgb != null,
-      ));
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('AI background removal failed: $e')),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _busyText = null;
-        });
-      }
-    }
-  }
-
-  Future<void> _pickCustomBgImage() async {
-    final picked = await _picker.pickImage(source: ImageSource.gallery, imageQuality: 92);
-    if (picked == null || _sourceFile == null) return;
-    if (_personMask == null) {
-      await _runAiBackgroundRemoval(bgColorArgb: 0xFFFFFFFF);
-    }
-    if (_personMask == null) return;
-    _commitParams(_params.copyWith(
-      removeBackground: true,
-      bgImagePath: picked.path,
-    ));
-  }
-
-  Future<void> _openManualBgRefine() async {
-    if (_sourceFile == null || _personMask == null) return;
-    final refined = await Navigator.of(context).push<PersonAlphaMask>(
-      MaterialPageRoute(
-        builder: (_) => BgRefineScreen(
-          imageFile: _sourceFile!,
-          mask: _personMask!,
-          bgPreviewColor: Color(_params.bgColorArgb ?? 0xFFFFFFFF),
-        ),
-      ),
-    );
-    if (refined != null && mounted) {
-      setState(() => _personMask = refined);
-      await _refreshPreview();
-    }
-  }
-
-  Future<void> _runAutoFaceAlign() async {
-    final f = _sourceFile;
-    if (f == null) return;
-    setState(() {
-      _busy = true;
-      _busyText = 'Detecting face landmarks...';
-    });
-    try {
-      final (pw, ph, _) = _activePhotoSizeMm();
-      final face = await _studio.detectPrimaryFace(f);
-      if (face == null) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('No face detected. Adjust zoom/crop manually.')),
-          );
-        }
-        return;
-      }
-      _commitParams(_studio.applyFaceAwareCrop(_params, face, pw / ph));
-    } finally {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _busyText = null;
-        });
-      }
+    if (!render) return;
+    if (debounce) {
+      _debounceRender?.cancel();
+      _debounceRender = Timer(const Duration(milliseconds: 110), _refreshPreview);
+    } else {
+      _refreshPreview();
     }
   }
 
@@ -328,7 +251,7 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
     if (f == null) return;
     setState(() {
       _busy = true;
-      _busyText = 'Analyzing lighting & white balance...';
+      _busyText = 'Optimizing lighting & white balance...';
     });
     try {
       final next = await _studio.computeAutoEnhance(f, _params);
@@ -343,56 +266,7 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
     }
   }
 
-  /// Offline Best Quality 1-tap pipeline:
-  /// Face Detection Crop -> On-device Selfie Segmentation (Pure White BG) -> Auto Enhance.
-  Future<void> _runOfflineBestPassport() async {
-    final f = _sourceFile;
-    if (f == null) return;
-    setState(() {
-      _busy = true;
-      _busyText = 'Offline Best: Face crop + White BG + Auto Enhance...';
-    });
-    try {
-      var next = _params;
-      final (pw, ph, _) = _activePhotoSizeMm();
-      final face = await _studio.detectPrimaryFace(f);
-      if (face != null) {
-        next = _studio.applyFaceAwareCrop(next, face, pw / ph);
-      }
-      _personMask ??= await _studio.segmentPerson(f);
-      if (_personMask != null) {
-        next = next.copyWith(
-          removeBackground: true,
-          bgColorArgb: next.bgColorArgb ?? 0xFFFFFFFF,
-          clearBgImage: true,
-          edgeSmoothing: 0.55,
-        );
-      }
-      next = await _studio.computeAutoEnhance(f, next);
-      _commitParams(next);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Offline Best passport enhancement applied!')),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Offline processing error: $e')),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _busyText = null;
-        });
-      }
-    }
-  }
-
-  /// Uses the saved API key from Settings for 1-tap AI enhancement (White BG),
-  /// or opens the sheet if no key is saved yet (or when user taps Configure).
+  /// Uses saved one-time API key from Settings for instant AI Passport Background & Enhancement.
   Future<void> _runSavedAiOrSheet({bool forceSheet = false}) async {
     final f = _sourceFile;
     if (f == null) return;
@@ -417,7 +291,7 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
   ) async {
     setState(() {
       _busy = true;
-      _busyText = 'Enhancing with ${provider.label} (White BG)...';
+      _busyText = 'AI Passport Processing (${provider.label})...';
     });
     try {
       final resultFile = await _aiService.editPassportPhoto(
@@ -427,17 +301,7 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
         backgroundName: bgName,
         extraInstruction: extraInstruction,
       );
-      _sourceFile = resultFile;
-      _personMask = null;
-      _history.reset();
-      final bytes = await resultFile.readAsBytes();
-      _originalThumb = bytes;
-      final (pw, ph, _) = _activePhotoSizeMm();
-      final face = await _studio.detectPrimaryFace(resultFile);
-      if (face != null) {
-        _history.current = _studio.applyFaceAwareCrop(_params, face, pw / ph);
-      }
-      await _refreshPreview();
+      await _loadPhoto(resultFile);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('AI passport photo ready via ${provider.label}!')),
@@ -457,7 +321,6 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
     }
   }
 
-  /// Opens the optional AI Studio sheet (Google Gemini / OpenAI GPT) with saved/editable key.
   Future<void> _openAiStudioSheet() async {
     final f = _sourceFile;
     if (f == null) return;
@@ -488,7 +351,7 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
                 const Text('AI Passport Studio', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
                 const SizedBox(height: 4),
                 Text(
-                  'Tip: Save your API key once in Settings → Photo Studio AI Keys so 1-tap AI works anytime.',
+                  'Replaces background cleanly & balances lighting using your saved API key (Settings → AI Keys).',
                   style: Theme.of(ctx).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 14),
@@ -554,7 +417,7 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
                       if (ctx.mounted) Navigator.pop(ctx, true);
                     },
                     icon: const Icon(Icons.auto_awesome),
-                    label: Text('Enhance with ${provider.label}'),
+                    label: Text('Run AI (${provider.label})'),
                   ),
                 ),
               ],
@@ -568,11 +431,10 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
     final apiKey = keyCtrl.text.trim();
     if (apiKey.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Enter a valid ${provider.label} API key first.')),
+        SnackBar(content: Text('Save your ${provider.label} API key in Settings first.')),
       );
       return;
     }
-
     await _executeAiEdit(f, provider, apiKey, bgName, promptCtrl.text.trim());
   }
 
@@ -601,16 +463,15 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
 
     setState(() {
       _busy = true;
-      _busyText = 'Generating crisp sheet preview...';
+      _busyText = 'Generating sheet preview...';
     });
     try {
       final aspect = photoW / math.max(0.1, photoH);
       final bytes = await _studio.renderPhotoBytes(
         inputFile: f,
         params: _params,
-        mask: _personMask,
-        outputWidthPx: 420,
-        outputHeightPx: (420 / aspect).round().clamp(180, 680),
+        outputWidthPx: 440,
+        outputHeightPx: (440 / aspect).round().clamp(180, 680),
         jpegQuality: 92,
       );
       if (!mounted) return;
@@ -619,7 +480,6 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
           builder: (_) => PhotoSheetPreviewScreen(
             inputFile: f,
             params: _params,
-            mask: _personMask,
             plan: plan,
             previewPhotoBytes: bytes,
             finish: _finish,
@@ -639,16 +499,15 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
     }
   }
 
-  void _pickCustomColor({required bool forBorder}) {
+  void _pickBorderColor() {
     const palette = [
-      0xFFFFFFFF, 0xFF000000, 0xFFDCEEFF, 0xFF93C5FD,
+      0xFFFFFFFF, 0xFF000000, 0xFFDBEAFE, 0xFF93C5FD,
       0xFF1E4F9C, 0xFFE5E7EB, 0xFF6B7280, 0xFFDC2626,
-      0xFF16A34A, 0xFFF59E0B, 0xFF7C3AED, 0xFFEC4899,
     ];
     showDialog(
       context: context,
       builder: (_) => AlertDialog(
-        title: Text(forBorder ? 'Border Color' : 'Background Color'),
+        title: const Text('Border Color'),
         content: Wrap(
           spacing: 10,
           runSpacing: 10,
@@ -657,14 +516,10 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
                     borderRadius: BorderRadius.circular(20),
                     onTap: () {
                       Navigator.pop(context);
-                      if (forBorder) {
-                        _commitParams(_params.copyWith(
-                          borderStyle: PhotoBorderStyle.custom,
-                          borderColorArgb: argb,
-                        ));
-                      } else {
-                        _runAiBackgroundRemoval(bgColorArgb: argb);
-                      }
+                      _commitParams(
+                        _params.copyWith(borderStyle: PhotoBorderStyle.custom, borderColorArgb: argb),
+                        render: false,
+                      );
                     },
                     child: Container(
                       width: 38,
@@ -747,220 +602,208 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
         child: _sourceFile == null
             ? _buildUploadLanding(context)
             : Column(
-              children: [
-                if (_busy) const LinearProgressIndicator(),
-                if (_busy && _busyText != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Text(_busyText!, style: Theme.of(context).textTheme.bodySmall),
-                  ),
+                children: [
+                  if (_busy) const LinearProgressIndicator(),
+                  if (_busy && _busyText != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(_busyText!, style: Theme.of(context).textTheme.bodySmall),
+                    ),
 
-                // Top Live Photo Canvas (balanced height so controls + bottom CTA always fit cleanly)
-                SizedBox(
-                  height: math.min(240.0, MediaQuery.sizeOf(context).height * 0.29),
-                  width: double.infinity,
-                  child: Container(
-                    color: const Color(0xFF0A0F1E),
-                    padding: const EdgeInsets.all(10),
-                    child: Center(
-                      child: AspectRatio(
-                        aspectRatio: photoW / math.max(0.1, photoH),
-                        child: GestureDetector(
-                          onLongPressStart: (_) => setState(() => _showOriginal = true),
-                          onLongPressEnd: (_) => setState(() => _showOriginal = false),
-                          onPanUpdate: (d) {
-                            final maxX = math.max(0.0, 1.0 - _params.cropW);
-                            final maxY = math.max(0.0, 1.0 - _params.cropH);
-                            if (maxX <= 0.001 && maxY <= 0.001) return;
-                            final nx = (_params.cropX - d.delta.dx * 0.0025).clamp(0.0, maxX).toDouble();
-                            final ny = (_params.cropY - d.delta.dy * 0.0025).clamp(0.0, maxY).toDouble();
-                            _history.current = _params.copyWith(cropX: nx, cropY: ny);
-                            setState(() {});
-                          },
-                          onPanEnd: (_) => _refreshPreview(),
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: Colors.white,
-                              border: _params.borderStyle != PhotoBorderStyle.none &&
-                                      _params.borderThicknessMm > 0
-                                  ? Border.all(
-                                      color: Color(_params.effectiveBorderColorArgb),
-                                      width: (_params.borderThicknessMm * 2.8).clamp(1.0, 10.0),
-                                    )
-                                  : null,
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withOpacity(0.45),
-                                  blurRadius: 16,
-                                  offset: const Offset(0, 6),
-                                ),
-                              ],
-                            ),
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                if (_showOriginal && _originalThumb != null)
-                                  Image.memory(_originalThumb!, fit: BoxFit.cover)
-                                else if (_renderedPreview != null)
-                                  Image.memory(_renderedPreview!, fit: BoxFit.fill)
-                                else
-                                  Image.file(_sourceFile!, fit: BoxFit.cover),
-                                if (_showGuides && _toolTab == 1)
-                                  CustomPaint(painter: _PassportGuidePainter()),
-                                Positioned(
-                                  bottom: 6,
-                                  left: 6,
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                                    decoration: BoxDecoration(
-                                      color: Colors.black54,
-                                      borderRadius: BorderRadius.circular(10),
-                                    ),
-                                    child: Text(
-                                      _showOriginal ? 'ORIGINAL' : photoLabel,
-                                      style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w700),
+                  // Preview Canvas (drag inside box to adjust crop framing!)
+                  SizedBox(
+                    height: math.min(235.0, MediaQuery.sizeOf(context).height * 0.28),
+                    width: double.infinity,
+                    child: Container(
+                      color: const Color(0xFF0A0F1E),
+                      padding: const EdgeInsets.all(10),
+                      child: Center(
+                        child: AspectRatio(
+                          aspectRatio: photoW / math.max(0.1, photoH),
+                          child: GestureDetector(
+                            onLongPressStart: (_) => setState(() => _showOriginal = true),
+                            onLongPressEnd: (_) => setState(() => _showOriginal = false),
+                            onPanUpdate: (d) {
+                              final maxX = math.max(0.0, 1.0 - _params.cropW);
+                              final maxY = math.max(0.0, 1.0 - _params.cropH);
+                              if (maxX <= 0.001 && maxY <= 0.001) return;
+                              final nx = (_params.cropX - d.delta.dx * 0.0025).clamp(0.0, maxX).toDouble();
+                              final ny = (_params.cropY - d.delta.dy * 0.0025).clamp(0.0, maxY).toDouble();
+                              _history.current = _params.copyWith(cropX: nx, cropY: ny);
+                              setState(() {});
+                            },
+                            onPanEnd: (_) => _refreshPreview(),
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                border: _params.borderStyle != PhotoBorderStyle.none &&
+                                        _params.borderThicknessMm > 0
+                                    ? Border.all(
+                                        color: Color(_params.effectiveBorderColorArgb),
+                                        width: (_params.borderThicknessMm * 2.8).clamp(1.0, 10.0),
+                                      )
+                                    : null,
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.black.withOpacity(0.45),
+                                    blurRadius: 16,
+                                    offset: const Offset(0, 6),
+                                  ),
+                                ],
+                              ),
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  if (_showOriginal && _originalThumb != null)
+                                    Image.memory(_originalThumb!, fit: BoxFit.cover)
+                                  else if (_renderedPreview != null)
+                                    Image.memory(_renderedPreview!, fit: BoxFit.fill)
+                                  else
+                                    Image.file(_sourceFile!, fit: BoxFit.cover),
+                                  if (_showGuides && _toolTab == 0)
+                                    CustomPaint(painter: _PassportGuidePainter()),
+                                  Positioned(
+                                    bottom: 6,
+                                    left: 6,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                      decoration: BoxDecoration(
+                                        color: Colors.black54,
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: Text(
+                                        _showOriginal ? 'ORIGINAL' : photoLabel,
+                                        style: const TextStyle(
+                                            color: Colors.white, fontSize: 10, fontWeight: FontWeight.w700),
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           ),
                         ),
                       ),
                     ),
                   ),
-                ),
 
-                // 2-Option Smart Processing Bar: Offline Best (ML Kit) vs AI (Gemini / GPT)
-                Container(
-                  color: Theme.of(context).cardTheme.color,
-                  padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton.tonalIcon(
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(vertical: 10),
-                          ),
-                          onPressed: _busy ? null : _runOfflineBestPassport,
-                          icon: const Icon(Icons.verified_rounded, size: 16),
-                          label: const Text('Offline Best', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: FilledButton.icon(
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(vertical: 10),
-                            backgroundColor: const Color(0xFF6D28D9),
-                            foregroundColor: Colors.white,
-                          ),
-                          onPressed: _busy ? null : () => _runSavedAiOrSheet(),
-                          icon: const Icon(Icons.auto_awesome, size: 16),
-                          label: const Text('AI (GPT/Gemini)', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      IconButton.filledTonal(
-                        tooltip: 'AI options & prompt',
-                        visualDensity: VisualDensity.compact,
-                        icon: const Icon(Icons.tune_rounded, size: 18),
-                        onPressed: _busy ? null : () => _runSavedAiOrSheet(forceSheet: true),
-                      ),
-                    ],
-                  ),
-                ),
-
-                // Quick Import / Rotate bar
-                Container(
-                  color: Theme.of(context).cardTheme.color,
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 0),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceAround,
-                    children: [
-                      TextButton.icon(
-                        onPressed: _importFromGallery,
-                        icon: const Icon(Icons.photo_library_outlined, size: 16),
-                        label: const Text('Replace', style: TextStyle(fontSize: 12)),
-                      ),
-                      TextButton.icon(
-                        onPressed: _rotateSource,
-                        icon: const Icon(Icons.rotate_right_rounded, size: 16),
-                        label: const Text('Rotate', style: TextStyle(fontSize: 12)),
-                      ),
-                      TextButton.icon(
-                        onPressed: _runAutoFaceAlign,
-                        icon: const Icon(Icons.face_retouching_natural, size: 16),
-                        label: const Text('Auto Face', style: TextStyle(fontSize: 12)),
-                      ),
-                      TextButton.icon(
-                        onPressed: _runAutoEnhance,
-                        icon: const Icon(Icons.auto_fix_high_rounded, size: 16),
-                        label: const Text('Auto Fix', style: TextStyle(fontSize: 12)),
-                      ),
-                    ],
-                  ),
-                ),
-
-                // Tool Tabs
-                Container(
-                  decoration: BoxDecoration(
+                  // AI Studio + Precision Crop Quick Row
+                  Container(
                     color: Theme.of(context).cardTheme.color,
-                    border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
-                  ),
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
                     child: Row(
                       children: [
-                        _tabChip(0, Icons.person_outline_rounded, 'Background'),
-                        _tabChip(1, Icons.crop_rounded, 'Size & Crop'),
-                        _tabChip(2, Icons.tune_rounded, 'Enhance'),
-                        _tabChip(3, Icons.border_outer_rounded, 'Border'),
-                        _tabChip(4, Icons.grid_view_rounded, 'Copies'),
+                        Expanded(
+                          child: FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                              backgroundColor: const Color(0xFF6D28D9),
+                              foregroundColor: Colors.white,
+                            ),
+                            onPressed: _busy ? null : () => _runSavedAiOrSheet(),
+                            icon: const Icon(Icons.auto_awesome, size: 16),
+                            label: const Text('AI Studio (White BG)',
+                                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        IconButton.filledTonal(
+                          tooltip: 'AI options & prompt',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.tune_rounded, size: 18),
+                          onPressed: _busy ? null : () => _runSavedAiOrSheet(forceSheet: true),
+                        ),
+                        const SizedBox(width: 6),
+                        FilledButton.tonalIcon(
+                          style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10)),
+                          onPressed: _busy ? null : _openPrecisionCrop,
+                          icon: const Icon(Icons.crop_free_rounded, size: 16),
+                          label: const Text('Crop', style: TextStyle(fontSize: 12.5)),
+                        ),
                       ],
                     ),
                   ),
-                ),
 
-                // Active Tool Controls Panel
-                Expanded(
-                  child: Container(
-                    color: Theme.of(context).scaffoldBackgroundColor,
+                  // Quick Replace / Rotate / Auto Fix strip
+                  Container(
+                    color: Theme.of(context).cardTheme.color,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceAround,
+                      children: [
+                        TextButton.icon(
+                          onPressed: _importFromGallery,
+                          icon: const Icon(Icons.photo_library_outlined, size: 16),
+                          label: const Text('Replace', style: TextStyle(fontSize: 12)),
+                        ),
+                        TextButton.icon(
+                          onPressed: _rotateSource,
+                          icon: const Icon(Icons.rotate_right_rounded, size: 16),
+                          label: const Text('Rotate', style: TextStyle(fontSize: 12)),
+                        ),
+                        TextButton.icon(
+                          onPressed: _runAutoEnhance,
+                          icon: const Icon(Icons.auto_fix_high_rounded, size: 16),
+                          label: const Text('Auto Fix', style: TextStyle(fontSize: 12)),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  // Tool Tabs
+                  Container(
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).cardTheme.color,
+                      border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
+                    ),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      child: Row(
+                        children: [
+                          _tabChip(0, Icons.crop_rounded, 'Size & Crop'),
+                          _tabChip(1, Icons.tune_rounded, 'Enhance'),
+                          _tabChip(2, Icons.border_outer_rounded, 'Border'),
+                          _tabChip(3, Icons.grid_view_rounded, 'Copies & Print'),
+                        ],
+                      ),
+                    ),
+                  ),
+
+                  // Active Controls
+                  Expanded(
                     child: ListView(
                       padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
                       children: [
-                        if (_toolTab == 0) _buildBackgroundControls(),
-                        if (_toolTab == 1) _buildCropControls(),
-                        if (_toolTab == 2) _buildEnhanceControls(),
-                        if (_toolTab == 3) _buildBorderControls(),
-                        if (_toolTab == 4) _buildCopiesControls(plan, paperLabel),
+                        if (_toolTab == 0) _buildCropControls(),
+                        if (_toolTab == 1) _buildEnhanceControls(),
+                        if (_toolTab == 2) _buildBorderControls(),
+                        if (_toolTab == 3) _buildCopiesControls(plan, paperLabel),
                       ],
                     ),
                   ),
-                ),
 
-                // Bottom CTA -> Live Sheet Preview (protected from Android nav bar)
-                Container(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).cardTheme.color,
-                    border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
-                  ),
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      onPressed: _busy ? null : _openSheetPreview,
-                      icon: const Icon(Icons.preview_rounded, size: 19),
-                      label: Text(
-                        'Preview Sheet ($_copies × $photoLabel on $paperLabel)',
-                        style: const TextStyle(fontWeight: FontWeight.w700),
+                  // Bottom CTA
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).cardTheme.color,
+                      border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
+                    ),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: _busy ? null : _openSheetPreview,
+                        icon: const Icon(Icons.preview_rounded, size: 19),
+                        label: Text(
+                          'Preview Sheet ($_copies × $photoLabel on $paperLabel)',
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ],
-            ),
+                ],
+              ),
       ),
     );
   }
@@ -986,7 +829,7 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
               ),
               SizedBox(height: 6),
               Text(
-                'UPLOAD → EDIT → PRINT\nOn-device AI background removal, face-centered cropping, pro tone enhancement, and exact-mm multi-copy print sheets.',
+                'Fast, lightweight studio using Gemini / OpenAI GPT for AI white background & clean framing, exact 1.2×1.5 in sizing, and 600 DPI High-Gloss sheets.',
                 style: TextStyle(color: Colors.white70, fontSize: 13, height: 1.4),
               ),
             ],
@@ -1022,7 +865,7 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
             label: const Text('Pick from File Manager', style: TextStyle(fontSize: 12.5)),
           ),
         ),
-        const SizedBox(height: 22),
+        const SizedBox(height: 18),
         const Text('Standard Size Presets', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
         const SizedBox(height: 8),
         Wrap(
@@ -1031,14 +874,6 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
           children: PassportPhotoPreset.defaults
               .map((p) => Chip(label: Text('${p.label} • ${p.note}', style: const TextStyle(fontSize: 11.5))))
               .toList(),
-        ),
-        const SizedBox(height: 18),
-        const Card(
-          child: ListTile(
-            leading: Icon(Icons.shield_outlined, color: AppTheme.success),
-            title: Text('Private On-Device AI'),
-            subtitle: Text('Face detection and background removal run entirely on your phone with zero cloud uploads.'),
-          ),
         ),
       ],
     );
@@ -1054,88 +889,6 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
         selected: active,
         onSelected: (_) => setState(() => _toolTab = idx),
       ),
-    );
-  }
-
-  Widget _buildBackgroundControls() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            ...BgPresetColor.defaults.map((c) {
-              final selected = c.argb == null
-                  ? !_params.removeBackground
-                  : (_params.removeBackground && _params.bgColorArgb == c.argb && _params.bgImagePath == null);
-              return InkWell(
-                borderRadius: BorderRadius.circular(12),
-                onTap: () {
-                  if (c.argb == null) {
-                    _commitParams(_params.copyWith(removeBackground: false, clearBgColor: true, clearBgImage: true));
-                  } else {
-                    _runAiBackgroundRemoval(bgColorArgb: c.argb);
-                  }
-                },
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: selected ? AppTheme.primary : Theme.of(context).dividerColor,
-                      width: selected ? 2 : 1,
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 16,
-                        height: 16,
-                        decoration: BoxDecoration(
-                          color: c.argb != null ? Color(c.argb!) : Colors.transparent,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: Colors.grey.shade400),
-                        ),
-                        child: c.argb == null ? const Icon(Icons.block, size: 11) : null,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(c.label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                    ],
-                  ),
-                ),
-              );
-            }),
-            ActionChip(
-              avatar: const Icon(Icons.palette_outlined, size: 16),
-              label: const Text('Custom'),
-              onPressed: () => _pickCustomColor(forBorder: false),
-            ),
-            ActionChip(
-              avatar: const Icon(Icons.image_outlined, size: 16),
-              label: const Text('BG Image'),
-              onPressed: _pickCustomBgImage,
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        if (_personMask != null && _params.removeBackground) ...[
-          _slider(
-            'Edge Smoothing',
-            _params.edgeSmoothing,
-            0.0,
-            1.0,
-            (v) => _commitParams(_params.copyWith(edgeSmoothing: v)),
-            '${(_params.edgeSmoothing * 100).round()}%',
-          ),
-          OutlinedButton.icon(
-            onPressed: _openManualBgRefine,
-            icon: const Icon(Icons.brush_rounded, size: 18),
-            label: const Text('Manual Edge Refine Brush'),
-          ),
-        ],
-      ],
     );
   }
 
@@ -1198,11 +951,12 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
           ),
         ],
         const SizedBox(height: 10),
-        _slider('Zoom', zoomVal, 1.0, 3.0, (z) => _setCropZoom(z), '${zFmt(zoomVal)}×'),
+        _slider('Zoom', zoomVal, 1.0, 3.0, (z) => _setCropZoom(z), '${zoomVal.toStringAsFixed(2)}×',
+            debounce: true),
         _slider('Horizontal Pan', _params.cropX, 0.0, math.max(0.0, 1.0 - _params.cropW),
-            (x) => _commitParams(_params.copyWith(cropX: x)), '${(_params.cropX * 100).round()}%'),
+            (x) => _commitParams(_params.copyWith(cropX: x), debounce: true), '${(_params.cropX * 100).round()}%'),
         _slider('Vertical Pan', _params.cropY, 0.0, math.max(0.0, 1.0 - _params.cropH),
-            (y) => _commitParams(_params.copyWith(cropY: y)), '${(_params.cropY * 100).round()}%'),
+            (y) => _commitParams(_params.copyWith(cropY: y), debounce: true), '${(_params.cropY * 100).round()}%'),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           dense: true,
@@ -1213,8 +967,6 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
       ],
     );
   }
-
-  String zFmt(double v) => v.toStringAsFixed(2);
 
   void _adjustCropAspect(double targetAspect) {
     final cx = _params.cropX + _params.cropW * 0.5;
@@ -1248,41 +1000,44 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
       newH = 1.0;
       newW = (newH * aspect).clamp(0.3, 1.0);
     }
-    _commitParams(_params.copyWith(
-      cropW: newW,
-      cropH: newH,
-      cropX: (cx - newW * 0.5).clamp(0.0, 1.0 - newW),
-      cropY: (cy - newH * 0.5).clamp(0.0, 1.0 - newH),
-    ));
+    _commitParams(
+      _params.copyWith(
+        cropW: newW,
+        cropH: newH,
+        cropX: (cx - newW * 0.5).clamp(0.0, 1.0 - newW),
+        cropY: (cy - newH * 0.5).clamp(0.0, 1.0 - newH),
+      ),
+      debounce: true,
+    );
   }
 
   Widget _buildEnhanceControls() {
     return Column(
       children: [
         _slider('Brightness', _params.brightness, -50, 50,
-            (v) => _commitParams(_params.copyWith(brightness: v)), '${_params.brightness.round()}'),
+            (v) => _commitParams(_params.copyWith(brightness: v), debounce: true), '${_params.brightness.round()}'),
         _slider('Contrast', _params.contrast, -50, 50,
-            (v) => _commitParams(_params.copyWith(contrast: v)), '${_params.contrast.round()}'),
+            (v) => _commitParams(_params.copyWith(contrast: v), debounce: true), '${_params.contrast.round()}'),
         _slider('Exposure', _params.exposure, -1.5, 1.5,
-            (v) => _commitParams(_params.copyWith(exposure: v)), _params.exposure.toStringAsFixed(2)),
+            (v) => _commitParams(_params.copyWith(exposure: v), debounce: true), _params.exposure.toStringAsFixed(2)),
         _slider('Saturation', _params.saturation, -50, 50,
-            (v) => _commitParams(_params.copyWith(saturation: v)), '${_params.saturation.round()}'),
+            (v) => _commitParams(_params.copyWith(saturation: v), debounce: true), '${_params.saturation.round()}'),
         _slider('Temperature', _params.temperature, -50, 50,
-            (v) => _commitParams(_params.copyWith(temperature: v)), '${_params.temperature.round()}'),
+            (v) => _commitParams(_params.copyWith(temperature: v), debounce: true), '${_params.temperature.round()}'),
         _slider('Tint', _params.tint, -50, 50,
-            (v) => _commitParams(_params.copyWith(tint: v)), '${_params.tint.round()}'),
+            (v) => _commitParams(_params.copyWith(tint: v), debounce: true), '${_params.tint.round()}'),
         _slider('Highlights', _params.highlights, -50, 50,
-            (v) => _commitParams(_params.copyWith(highlights: v)), '${_params.highlights.round()}'),
+            (v) => _commitParams(_params.copyWith(highlights: v), debounce: true), '${_params.highlights.round()}'),
         _slider('Shadows', _params.shadows, -50, 50,
-            (v) => _commitParams(_params.copyWith(shadows: v)), '${_params.shadows.round()}'),
+            (v) => _commitParams(_params.copyWith(shadows: v), debounce: true), '${_params.shadows.round()}'),
         _slider('Sharpness', _params.sharpness, 0, 100,
-            (v) => _commitParams(_params.copyWith(sharpness: v)), '${_params.sharpness.round()}'),
+            (v) => _commitParams(_params.copyWith(sharpness: v), debounce: true), '${_params.sharpness.round()}'),
         _slider('Clarity', _params.clarity, 0, 100,
-            (v) => _commitParams(_params.copyWith(clarity: v)), '${_params.clarity.round()}'),
+            (v) => _commitParams(_params.copyWith(clarity: v), debounce: true), '${_params.clarity.round()}'),
         _slider('Gamma', _params.gamma, 0.6, 1.6,
-            (v) => _commitParams(_params.copyWith(gamma: v)), _params.gamma.toStringAsFixed(2)),
+            (v) => _commitParams(_params.copyWith(gamma: v), debounce: true), _params.gamma.toStringAsFixed(2)),
         _slider('Noise Reduction', _params.noiseReduction, 0, 100,
-            (v) => _commitParams(_params.copyWith(noiseReduction: v)), '${_params.noiseReduction.round()}'),
+            (v) => _commitParams(_params.copyWith(noiseReduction: v), debounce: true), '${_params.noiseReduction.round()}'),
       ],
     );
   }
@@ -1312,7 +1067,7 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
             ActionChip(
               avatar: const Icon(Icons.palette_outlined, size: 16),
               label: const Text('Custom Color'),
-              onPressed: () => _pickCustomColor(forBorder: true),
+              onPressed: _pickBorderColor,
             ),
           ],
         ),
@@ -1437,13 +1192,13 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
             child: Text(
               matchedMedia != null
                   ? 'Maps to printer driver media: "$matchedMedia"'
-                  : 'No exact driver media match — printer default will be used.',
+                  : 'No exact driver media match — printer Photo default will be used.',
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ),
         const SizedBox(height: 8),
         _slider('Margin', _sheetMarginMm, 0, 20, (v) => setState(() => _sheetMarginMm = v),
-            '${_sheetMarginMm.round()} mm'),
+            '${_sheetMarginMm.toStringAsFixed(1)} mm'),
         _slider('Spacing', _sheetSpacingMm, 0, 12, (v) => setState(() => _sheetSpacingMm = v),
             '${_sheetSpacingMm.toStringAsFixed(1)} mm'),
         Row(
@@ -1492,8 +1247,9 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
     double min,
     double max,
     ValueChanged<double> onChanged,
-    String display,
-  ) {
+    String display, {
+    bool debounce = false,
+  }) {
     return Column(
       children: [
         Row(
@@ -1517,7 +1273,6 @@ class _PassportGuidePainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.2;
 
-    // Head oval guide
     final oval = Rect.fromCenter(
       center: Offset(size.width * 0.5, size.height * 0.42),
       width: size.width * 0.56,
@@ -1525,7 +1280,6 @@ class _PassportGuidePainter extends CustomPainter {
     );
     canvas.drawOval(oval, p);
 
-    // Eye line (~38% down)
     final eyeY = size.height * 0.38;
     canvas.drawLine(
       Offset(0, eyeY),

@@ -19,6 +19,13 @@ const double kIdCardWidthMm = 85.6;
 const double kIdCardHeightMm = 54.0;
 const double kIdCardAspect = kIdCardWidthMm / kIdCardHeightMm; // ~1.585
 
+/// Combined UIDAI e-Aadhaar front+back shop strip dimensions (6.7 × 2.23 in).
+const double kEAadhaarStripWidthIn = 6.7;
+const double kEAadhaarStripHeightIn = 2.23;
+const double kEAadhaarStripWidthMm = kEAadhaarStripWidthIn * 25.4; // 170.18 mm
+const double kEAadhaarStripHeightMm = kEAadhaarStripHeightIn * 25.4; // 56.642 mm
+const double kEAadhaarStripAspect = kEAadhaarStripWidthMm / kEAadhaarStripHeightMm; // ~3.004
+
 enum ScanFilterMode {
   original,
   autoEnhance,

@@ -673,6 +673,30 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 32),
         children: [
+          // Quick Banner for Combined e-Aadhaar 6.7 × 2.23 in Strip
+          Card(
+            child: ListTile(
+              leading: Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: AppTheme.accentTeal.withOpacity(0.14),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: const Icon(Icons.content_cut_rounded, color: AppTheme.accentTeal),
+              ),
+              title: const Text('e-Aadhaar Strip (6.7 × 2.23 in)',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
+              subtitle: const Text('Have full PDF or combined strip cutout? Open here',
+                  style: TextStyle(fontSize: 11.5)),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const EAadhaarScreen()),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+
           // 1. LARGE SPACIOUS UPLOAD SECTION ON TOP
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,

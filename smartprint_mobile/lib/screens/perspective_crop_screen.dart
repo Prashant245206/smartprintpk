@@ -19,6 +19,7 @@ class PerspectiveCropScreen extends StatefulWidget {
   final String title;
   final bool preferCardAspect;
   final bool lockRectangle;
+  final double? forcedAspect;
   final DocumentQuad? initialQuad;
 
   const PerspectiveCropScreen({
@@ -27,6 +28,7 @@ class PerspectiveCropScreen extends StatefulWidget {
     this.title = 'Precision Crop',
     this.preferCardAspect = false,
     this.lockRectangle = false,
+    this.forcedAspect,
     this.initialQuad,
   });
 
@@ -45,6 +47,7 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
   int? _activeEdge; // 0=top, 1=right, 2=bottom, 3=left
   NormPoint? _loupeFocus;
   late bool _rectLock;
+  double? _activeAspect;
   bool _detecting = false;
   bool _saving = false;
   bool _showWarpedPreview = false;
@@ -55,6 +58,7 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
     super.initState();
     _workingFile = widget.imageFile;
     _rectLock = widget.lockRectangle;
+    _activeAspect = widget.forcedAspect ?? (widget.preferCardAspect ? kIdCardAspect : null);
     _loadUiImage();
     if (widget.initialQuad != null) {
       _quad = widget.initialQuad!;
@@ -65,11 +69,12 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
 
   Future<void> _loadUiImage() async {
     final bytes = await _workingFile.readAsBytes();
-    final imgUi = await decodeImageFromList(bytes);
+    final codec = await ui.instantiateImageCodec(bytes, targetWidth: 1200);
+    final frame = await codec.getNextFrame();
     if (mounted) {
       setState(() {
         _decodedUiImage?.dispose();
-        _decodedUiImage = imgUi;
+        _decodedUiImage = frame.image;
       });
     }
   }
@@ -208,7 +213,7 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
         _workingFile,
         _quad.normalizedOrder(),
         maxDimension: 1400,
-        forcedAspect: widget.preferCardAspect ? kIdCardAspect : null,
+        forcedAspect: _activeAspect,
       );
       final bytes = await warped.readAsBytes();
       if (mounted) {
@@ -229,7 +234,7 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
         _workingFile,
         _quad.normalizedOrder(),
         maxDimension: 2400,
-        forcedAspect: widget.preferCardAspect ? kIdCardAspect : null,
+        forcedAspect: _activeAspect,
       );
       if (mounted) Navigator.pop(context, out);
     } catch (e) {
@@ -360,13 +365,28 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    _showWarpedPreview
-                        ? 'Pinch to zoom preview • Tap "Edit Crop" to adjust'
-                        : 'Drag corners or edge bars (${_rectLock ? "Rectangle Locked" : "Free Perspective"})',
-                    style: const TextStyle(color: Colors.white70, fontSize: 12),
-                  ),
-                  const SizedBox(height: 12),
+                  if (!_showWarpedPreview) ...[
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          _ratioChip('Free', null),
+                          const SizedBox(width: 6),
+                          _ratioChip('6.7×2.23 Strip', kEAadhaarStripAspect),
+                          const SizedBox(width: 6),
+                          _ratioChip('ID Card', kIdCardAspect),
+                          const SizedBox(width: 6),
+                          _ratioChip('A4', 210.0 / 297.0),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ] else
+                    const Text(
+                      'Pinch to zoom preview • Tap "Edit Crop" to adjust',
+                      style: TextStyle(color: Colors.white70, fontSize: 12),
+                    ),
+                  const SizedBox(height: 6),
                   Row(
                     children: [
                       Expanded(
@@ -397,6 +417,40 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _ratioChip(String label, double? aspect) {
+    final selected = (_activeAspect == null && aspect == null) ||
+        (_activeAspect != null && aspect != null && (_activeAspect! - aspect).abs() < 0.02);
+    return ChoiceChip(
+      label: Text(label, style: const TextStyle(fontSize: 11.5)),
+      selected: selected,
+      onSelected: (_) {
+        setState(() {
+          _activeAspect = aspect;
+          if (aspect != null && _decodedUiImage != null) {
+            final iw = _decodedUiImage!.width.toDouble();
+            final ih = _decodedUiImage!.height.toDouble();
+            // Adjust height around current top/center to visually match selected ratio
+            final curW = (_quad.tr.x - _quad.tl.x).abs().clamp(0.15, 0.96);
+            final pixW = curW * iw;
+            final pixH = pixW / aspect;
+            final normH = (pixH / ih).clamp(0.1, 0.9);
+            final cy = (_quad.tl.y + _quad.bl.y) * 0.5;
+            final top = (cy - normH * 0.5).clamp(0.02, 0.98 - normH);
+            final left = _quad.tl.x.clamp(0.02, 0.98 - curW);
+            _quad = DocumentQuad(
+              tl: NormPoint(left, top),
+              tr: NormPoint(left + curW, top),
+              br: NormPoint(left + curW, top + normH),
+              bl: NormPoint(left, top + normH),
+              confidence: 1.0,
+            );
+            _rectLock = true;
+          }
+        });
+      },
     );
   }
 }

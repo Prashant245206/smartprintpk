@@ -13,11 +13,10 @@ import 'print_settings_screen.dart';
 
 /// Live zoomable print sheet preview showing exact physical photo dimensions,
 /// borders, margins, spacing, cutting guides, multi-sheet switcher, and
-/// real printer-driver media mapping. Returning preserves full Photo Studio state.
+/// real printer-driver media & paper-size matching.
 class PhotoSheetPreviewScreen extends StatefulWidget {
   final File inputFile;
   final PhotoEditParams params;
-  final PersonAlphaMask? mask;
   final PhotoSheetPlan plan;
   final Uint8List previewPhotoBytes;
   final PhotoFinishOption finish;
@@ -29,7 +28,6 @@ class PhotoSheetPreviewScreen extends StatefulWidget {
     super.key,
     required this.inputFile,
     required this.params,
-    required this.mask,
     required this.plan,
     required this.previewPhotoBytes,
     required this.finish,
@@ -57,7 +55,6 @@ class _PhotoSheetPreviewScreenState extends State<PhotoSheetPreviewScreen> {
   Future<File> _buildPdf() => _studio.buildPrintSheetPdf(
         inputFile: widget.inputFile,
         params: widget.params,
-        mask: widget.mask,
         plan: widget.plan,
         dpi: _selectedDpi,
         showCutGuides: widget.showCutGuides,
@@ -74,7 +71,6 @@ class _PhotoSheetPreviewScreenState extends State<PhotoSheetPreviewScreen> {
         category: 'photo_studio',
       );
 
-      // Match exact sheet dimensions to printer driver paper name + orientation + actual physical scale
       final caps = state.selectedPrinter?.capabilities;
       if (caps != null) {
         final targetShort = math.min(widget.plan.paperWidthMm, widget.plan.paperHeightMm);
@@ -93,7 +89,7 @@ class _PhotoSheetPreviewScreenState extends State<PhotoSheetPreviewScreen> {
         final matchedMedia = widget.finish.matchDriverMedia(caps.mediaTypes);
         final supports600 = caps.maxDpi >= 600;
         final desiredDpi = _selectedDpi == 600 && supports600 ? 600 : 300;
-        final isPhotoPaper = targetShort < 140; // e.g., 4x6 or 5x7
+        final isPhotoPaper = targetShort < 140;
         await state.updateSettings(
           state.currentSettings.copyWith(
             paperSize: matchedPaper ?? state.currentSettings.paperSize,
@@ -104,7 +100,7 @@ class _PhotoSheetPreviewScreenState extends State<PhotoSheetPreviewScreen> {
                 : (caps.qualityModes.contains('high') ? 'high' : state.currentSettings.quality),
             colorMode: caps.supportsColor ? 'color' : 'monochrome',
             renderDpi: desiredDpi,
-            scaling: 'actual', // Critical: preserves exact physical photo mm dimensions!
+            scaling: 'actual',
             borderless: matchedPaper != null && isPhotoPaper && caps.supportsBorderless,
             marginMm: 0.0,
           ),
@@ -184,7 +180,6 @@ class _PhotoSheetPreviewScreenState extends State<PhotoSheetPreviewScreen> {
       body: Column(
         children: [
           if (_busy) const LinearProgressIndicator(),
-          // Info bar
           Container(
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -200,12 +195,10 @@ class _PhotoSheetPreviewScreenState extends State<PhotoSheetPreviewScreen> {
                 _statChip(Icons.grid_view_rounded,
                     '${plan.totalCopies} copies • ${plan.totalSheets} sheet${plan.totalSheets == 1 ? "" : "s"}'),
                 _statChip(Icons.margin_rounded,
-                    'M ${plan.marginMm.round()}mm • Gap ${plan.spacingMm.toStringAsFixed(1)}mm'),
+                    'M ${plan.marginMm.toStringAsFixed(1)}mm • Gap ${plan.spacingMm.toStringAsFixed(1)}mm'),
               ],
             ),
           ),
-
-          // Multi-sheet selector
           if (plan.totalSheets > 1)
             SizedBox(
               height: 44,
@@ -221,8 +214,6 @@ class _PhotoSheetPreviewScreenState extends State<PhotoSheetPreviewScreen> {
                 ),
               ),
             ),
-
-          // Zoomable Live Sheet Canvas
           Expanded(
             child: Container(
               color: const Color(0xFF0E1525),
@@ -295,73 +286,71 @@ class _PhotoSheetPreviewScreenState extends State<PhotoSheetPreviewScreen> {
               ),
             ),
           ),
-
-          // Bottom Print Control Bar (protected by SafeArea)
           SafeArea(
             top: false,
             child: Container(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-            decoration: BoxDecoration(
-              color: Theme.of(context).cardTheme.color,
-              border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: Text(
-                        matchedMedia != null
-                            ? '${widget.finish.label} → Driver: $matchedMedia'
-                            : '${widget.finish.label} (select paper type on driver if needed)',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    SegmentedButton<int>(
-                      segments: [
-                        const ButtonSegment(value: 300, label: Text('300')),
-                        ButtonSegment(
-                          value: 600,
-                          enabled: supports600 || caps == null,
-                          label: const Text('600 DPI'),
-                        ),
-                      ],
-                      selected: {_selectedDpi},
-                      onSelectionChanged: (s) => setState(() => _selectedDpi = s.first),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () => Navigator.pop(context),
-                        icon: const Icon(Icons.edit_outlined, size: 18),
-                        label: const Text('Back to Edit'),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      flex: 2,
-                      child: FilledButton.icon(
-                        onPressed: _busy ? null : _exportAndPrint,
-                        icon: const Icon(Icons.print_rounded, size: 18),
-                        label: Text(
-                          _busy ? 'Rendering Sheet...' : 'Print Sheet',
-                          style: const TextStyle(fontWeight: FontWeight.w700),
+              decoration: BoxDecoration(
+                color: Theme.of(context).cardTheme.color,
+                border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          matchedMedia != null
+                              ? '${widget.finish.label} → Driver: $matchedMedia'
+                              : '${widget.finish.label} (Photo Quality)',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
+                      const SizedBox(width: 8),
+                      SegmentedButton<int>(
+                        segments: [
+                          const ButtonSegment(value: 300, label: Text('300')),
+                          ButtonSegment(
+                            value: 600,
+                            enabled: supports600 || caps == null,
+                            label: const Text('600 DPI'),
+                          ),
+                        ],
+                        selected: {_selectedDpi},
+                        onSelectionChanged: (s) => setState(() => _selectedDpi = s.first),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () => Navigator.pop(context),
+                          icon: const Icon(Icons.edit_outlined, size: 18),
+                          label: const Text('Back to Edit'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        flex: 2,
+                        child: FilledButton.icon(
+                          onPressed: _busy ? null : _exportAndPrint,
+                          icon: const Icon(Icons.print_rounded, size: 18),
+                          label: Text(
+                            _busy ? 'Rendering Sheet...' : 'Print Sheet',
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         ],

@@ -3,9 +3,6 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:flutter/material.dart' show Color, Rect;
-import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
-import 'package:google_mlkit_selfie_segmentation/google_mlkit_selfie_segmentation.dart';
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -37,6 +34,13 @@ class PassportPhotoPreset {
 
   static const List<PassportPhotoPreset> defaults = [
     PassportPhotoPreset(
+      id: '1.2x1.5in',
+      label: '1.2 × 1.5 in',
+      widthMm: 30.48,
+      heightMm: 38.1,
+      note: 'Standard studio stamp/ID',
+    ),
+    PassportPhotoPreset(
       id: '35x45mm',
       label: '35 × 45 mm',
       widthMm: 35.0,
@@ -56,13 +60,6 @@ class PassportPhotoPreset {
       widthMm: 25.4,
       heightMm: 31.75,
       note: 'Stamp size',
-    ),
-    PassportPhotoPreset(
-      id: '1.2x1.5in',
-      label: '1.2 × 1.5 in',
-      widthMm: 30.48,
-      heightMm: 38.1,
-      note: 'Small ID card',
     ),
     PassportPhotoPreset(
       id: '1.5x2in',
@@ -113,7 +110,6 @@ extension PhotoFinishMeta on PhotoFinishOption {
     }
   }
 
-  /// Maps finish choice to a REAL printer driver media type name (never faked with filters!).
   String? matchDriverMedia(List<MediaTypeInfo> available) {
     if (available.isEmpty) return null;
     final keywords = switch (this) {
@@ -133,29 +129,14 @@ extension PhotoFinishMeta on PhotoFinishOption {
 
 enum PhotoBorderStyle { none, white, black, custom }
 
-class BgPresetColor {
-  final String label;
-  final int? argb; // null = original background
-  const BgPresetColor(this.label, this.argb);
-
-  static const List<BgPresetColor> defaults = [
-    BgPresetColor('Original', null),
-    BgPresetColor('White', 0xFFFFFFFF),
-    BgPresetColor('Light Blue', 0xFFDCEEFF),
-    BgPresetColor('Royal Blue', 0xFF1E4F9C),
-    BgPresetColor('Light Grey', 0xFFE5E7EB),
-    BgPresetColor('Red', 0xFFDC2626),
-  ];
-}
-
 /// Non-destructive editing parameters supporting full Undo/Redo/Reset.
 class PhotoEditParams {
   final double brightness; // -50..50
   final double contrast; // -50..50
   final double exposure; // -1.5..1.5 EV
   final double saturation; // -50..50
-  final double temperature; // -50..50 (cool..warm)
-  final double tint; // -50..50 (green..magenta)
+  final double temperature; // -50..50
+  final double tint; // -50..50
   final double highlights; // -50..50
   final double shadows; // -50..50
   final double sharpness; // 0..100
@@ -163,16 +144,11 @@ class PhotoEditParams {
   final double gamma; // 0.6..1.6
   final double noiseReduction; // 0..100
 
-  final bool removeBackground;
-  final int? bgColorArgb; // null = original (or custom image if bgImagePath != null)
-  final String? bgImagePath;
-  final double edgeSmoothing; // 0..1
-
   final PhotoBorderStyle borderStyle;
   final int borderColorArgb;
-  final double borderThicknessMm; // 0..3.0
+  final double borderThicknessMm;
 
-  // Normalized crop rectangle within rotated source image `[0..1]`
+  // Normalized crop rectangle within source image `[0..1]`
   final double cropX;
   final double cropY;
   final double cropW;
@@ -191,10 +167,6 @@ class PhotoEditParams {
     this.clarity = 0,
     this.gamma = 1.0,
     this.noiseReduction = 0,
-    this.removeBackground = false,
-    this.bgColorArgb,
-    this.bgImagePath,
-    this.edgeSmoothing = 0.45,
     this.borderStyle = PhotoBorderStyle.white,
     this.borderColorArgb = 0xFFFFFFFF,
     this.borderThicknessMm = 0.6,
@@ -217,12 +189,6 @@ class PhotoEditParams {
     double? clarity,
     double? gamma,
     double? noiseReduction,
-    bool? removeBackground,
-    int? bgColorArgb,
-    bool clearBgColor = false,
-    String? bgImagePath,
-    bool clearBgImage = false,
-    double? edgeSmoothing,
     PhotoBorderStyle? borderStyle,
     int? borderColorArgb,
     double? borderThicknessMm,
@@ -244,10 +210,6 @@ class PhotoEditParams {
         clarity: clarity ?? this.clarity,
         gamma: gamma ?? this.gamma,
         noiseReduction: noiseReduction ?? this.noiseReduction,
-        removeBackground: removeBackground ?? this.removeBackground,
-        bgColorArgb: clearBgColor ? null : (bgColorArgb ?? this.bgColorArgb),
-        bgImagePath: clearBgImage ? null : (bgImagePath ?? this.bgImagePath),
-        edgeSmoothing: edgeSmoothing ?? this.edgeSmoothing,
         borderStyle: borderStyle ?? this.borderStyle,
         borderColorArgb: borderColorArgb ?? this.borderColorArgb,
         borderThicknessMm: borderThicknessMm ?? this.borderThicknessMm,
@@ -285,7 +247,6 @@ class PhotoEditParams {
   }
 }
 
-/// Undo/Redo stack for non-destructive Photo Studio edits.
 class PhotoEditHistory {
   final List<PhotoEditParams> _undo = [];
   final List<PhotoEditParams> _redo = [];
@@ -325,7 +286,6 @@ class PhotoEditHistory {
   }
 }
 
-/// Exact physical placement rectangle (mm) on a single paper sheet.
 class PlacedPhotoRect {
   final double xMm;
   final double yMm;
@@ -340,7 +300,6 @@ class PlacedPhotoRect {
   });
 }
 
-/// Result of intelligent exact-dimension multi-copy sheet packing.
 class PhotoSheetPlan {
   final double paperWidthMm;
   final double paperHeightMm;
@@ -375,47 +334,31 @@ class PhotoSheetPlan {
   });
 }
 
-/// Editable person segmentation alpha mask (0 = background, 255 = person).
-class PersonAlphaMask {
-  final int width;
-  final int height;
-  final Uint8List alpha; // length = width * height
-
-  const PersonAlphaMask({
-    required this.width,
-    required this.height,
-    required this.alpha,
-  });
-
-  PersonAlphaMask clone() => PersonAlphaMask(
-        width: width,
-        height: height,
-        alpha: Uint8List.fromList(alpha),
-      );
+class _NormalizeReq {
+  final String inputPath;
+  final String outPath;
+  final int maxDimension;
+  const _NormalizeReq(this.inputPath, this.outPath, this.maxDimension);
 }
 
-class DetectedFaceInfo {
-  final Rect boundingBox;
-  final int imageWidth;
-  final int imageHeight;
-  final double? leftEyeY;
-  final double? rightEyeY;
-
-  const DetectedFaceInfo({
-    required this.boundingBox,
-    required this.imageWidth,
-    required this.imageHeight,
-    this.leftEyeY,
-    this.rightEyeY,
-  });
+({int width, int height}) _normalizeWorker(_NormalizeReq req) {
+  final raw = File(req.inputPath).readAsBytesSync();
+  final decoded = img.decodeImage(raw);
+  if (decoded == null) throw StateError('Unable to decode image.');
+  var work = img.bakeOrientation(decoded);
+  final longest = math.max(work.width, work.height);
+  if (longest > req.maxDimension) {
+    work = work.width >= work.height
+        ? img.copyResize(work, width: req.maxDimension, interpolation: img.Interpolation.linear)
+        : img.copyResize(work, height: req.maxDimension, interpolation: img.Interpolation.linear);
+  }
+  File(req.outPath).writeAsBytesSync(img.encodeJpg(work, quality: 95));
+  return (width: work.width, height: work.height);
 }
 
 class _RenderPhotoRequest {
   final String inputPath;
   final PhotoEditParams params;
-  final int? maskW;
-  final int? maskH;
-  final Uint8List? maskAlpha;
   final int outputWidthPx;
   final int outputHeightPx;
   final int jpegQuality;
@@ -423,9 +366,6 @@ class _RenderPhotoRequest {
   const _RenderPhotoRequest({
     required this.inputPath,
     required this.params,
-    this.maskW,
-    this.maskH,
-    this.maskAlpha,
     required this.outputWidthPx,
     required this.outputHeightPx,
     required this.jpegQuality,
@@ -437,134 +377,18 @@ Uint8List _renderPhotoWorker(_RenderPhotoRequest req) {
   final decoded = img.decodeImage(raw);
   if (decoded == null) throw StateError('Unable to decode studio photo.');
   var work = img.bakeOrientation(decoded);
-
   final p = req.params;
 
-  // 1) Composite AI background replacement BEFORE cropping so mask coords stay aligned
-  if (p.removeBackground &&
-      req.maskAlpha != null &&
-      req.maskW != null &&
-      req.maskH != null &&
-      (p.bgColorArgb != null || p.bgImagePath != null)) {
-    final mw = req.maskW!;
-    final mh = req.maskH!;
-    final ma = req.maskAlpha!;
-
-    img.Image? bgImg;
-    if (p.bgImagePath != null && File(p.bgImagePath!).existsSync()) {
-      final bgRaw = File(p.bgImagePath!).readAsBytesSync();
-      final bgDec = img.decodeImage(bgRaw);
-      if (bgDec != null) {
-        bgImg = img.copyResize(
-          img.bakeOrientation(bgDec),
-          width: work.width,
-          height: work.height,
-          interpolation: img.Interpolation.linear,
-        );
-      }
-    }
-    final color = Color(p.bgColorArgb ?? 0xFFFFFFFF);
-    final bgR = color.red;
-    final bgG = color.green;
-    final bgB = color.blue;
-
-    // 1) Morphological 3x3 close (fills patchy gaps inside clothing/hair)
-    final closed = _morphCloseMask(ma, mw, mh);
-    // 2) Smooth separable feather pass scaled with edgeSmoothing
-    final smoothR = math.max(1, (p.edgeSmoothing * 3.0).round());
-    final alphaBuf = _separableBlurMask(closed, mw, mh, smoothR);
-
-    // Estimate original image edge background tint for spill decontamination
-    double estBgR = 0, estBgG = 0, estBgB = 0;
-    int estCnt = 0;
-    final step = math.max(1, math.min(work.width, work.height) ~/ 64);
-    for (int y = 0; y < work.height; y += step) {
-      final my = (y * (mh - 1) / math.max(1, work.height - 1)).round();
-      for (int x = 0; x < work.width; x += step) {
-        final mx = (x * (mw - 1) / math.max(1, work.width - 1)).round();
-        if (alphaBuf[my * mw + mx] < 24) {
-          final px = work.getPixel(x, y);
-          estBgR += px.r;
-          estBgG += px.g;
-          estBgB += px.b;
-          estCnt++;
-        }
-      }
-    }
-    if (estCnt > 0) {
-      estBgR /= estCnt;
-      estBgG /= estCnt;
-      estBgB /= estCnt;
-    }
-
-    for (int y = 0; y < work.height; y++) {
-      final my = (y * (mh - 1) / math.max(1, work.height - 1));
-      final my0 = my.floor().clamp(0, mh - 1);
-      final my1 = math.min(mh - 1, my0 + 1);
-      final fy = my - my0;
-
-      for (int x = 0; x < work.width; x++) {
-        final mx = (x * (mw - 1) / math.max(1, work.width - 1));
-        final mx0 = mx.floor().clamp(0, mw - 1);
-        final mx1 = math.min(mw - 1, mx0 + 1);
-        final fx = mx - mx0;
-
-        final a00 = alphaBuf[my0 * mw + mx0];
-        final a10 = alphaBuf[my0 * mw + mx1];
-        final a01 = alphaBuf[my1 * mw + mx0];
-        final a11 = alphaBuf[my1 * mw + mx1];
-        double a = (a00 * (1 - fx) * (1 - fy) +
-                a10 * fx * (1 - fy) +
-                a01 * (1 - fx) * fy +
-                a11 * fx * fy) /
-            255.0;
-
-        // Smooth Hermite ramp eliminating patchy midtones & leaving uniform background
-        a = ((a - 0.14) / 0.72).clamp(0.0, 1.0);
-        a = a * a * (3.0 - 2.0 * a);
-
-        final tr = bgImg != null ? bgImg.getPixel(x, y).r : bgR;
-        final tg = bgImg != null ? bgImg.getPixel(x, y).g : bgG;
-        final tb = bgImg != null ? bgImg.getPixel(x, y).b : bgB;
-
-        if (a <= 0.02) {
-          work.setPixelRgba(x, y, tr.toInt(), tg.toInt(), tb.toInt(), 255);
-          continue;
-        }
-        final px = work.getPixel(x, y);
-        if (a >= 0.98) {
-          work.setPixelRgba(x, y, px.r.toInt(), px.g.toInt(), px.b.toInt(), 255);
-          continue;
-        }
-
-        // Unmix / decontaminate boundary foreground pixels from original background bleed
-        double fgR = px.r.toDouble();
-        double fgG = px.g.toDouble();
-        double fgB = px.b.toDouble();
-        if (estCnt > 0 && a > 0.25) {
-          fgR = ((fgR - (1.0 - a) * estBgR) / a).clamp(0.0, 255.0);
-          fgG = ((fgG - (1.0 - a) * estBgG) / a).clamp(0.0, 255.0);
-          fgB = ((fgB - (1.0 - a) * estBgB) / a).clamp(0.0, 255.0);
-        }
-
-        final r = (fgR * a + tr * (1.0 - a)).round().clamp(0, 255);
-        final g = (fgG * a + tg * (1.0 - a)).round().clamp(0, 255);
-        final b = (fgB * a + tb * (1.0 - a)).round().clamp(0, 255);
-        work.setPixelRgba(x, y, r, g, b, 255);
-      }
-    }
-  }
-
-  // 2) Apply normalized passport crop
-  final cx = (p.cropX * work.width).round().clamp(0, work.width - 2);
-  final cy = (p.cropY * work.height).round().clamp(0, work.height - 2);
+  // Apply normalized crop safely
+  final cx = (p.cropX * work.width).round().clamp(0, math.max(0, work.width - 2));
+  final cy = (p.cropY * work.height).round().clamp(0, math.max(0, work.height - 2));
   final cw = (p.cropW * work.width).round().clamp(2, work.width - cx);
   final ch = (p.cropH * work.height).round().clamp(2, work.height - cy);
   if (cx > 0 || cy > 0 || cw < work.width || ch < work.height) {
     work = img.copyCrop(work, x: cx, y: cy, width: cw, height: ch);
   }
 
-  // 3) Resize precisely to target print/preview resolution using high-quality interpolation
+  // High-quality resize
   if (req.outputWidthPx > 0 && req.outputHeightPx > 0) {
     work = img.copyResize(
       work,
@@ -574,13 +398,11 @@ Uint8List _renderPhotoWorker(_RenderPhotoRequest req) {
     );
   }
 
-  // 4) Optional gentle noise reduction (preserves natural skin texture)
   if (p.noiseReduction > 5) {
     final rad = p.noiseReduction > 60 ? 2 : 1;
     work = img.gaussianBlur(work, radius: rad);
   }
 
-  // 5) Per-pixel non-destructive color/tone adjustments
   final expGain = math.pow(2.0, p.exposure).toDouble();
   final cFactor = (1.0 + p.contrast / 100.0).clamp(0.4, 1.8);
   final bShift = p.brightness * 2.1;
@@ -598,14 +420,12 @@ Uint8List _renderPhotoWorker(_RenderPhotoRequest req) {
       double g = px.g.toDouble() * expGain;
       double b = px.b.toDouble() * expGain;
 
-      // White balance temperature & tint
       r += tempShift;
       b -= tempShift;
       g -= tintShift;
       r += tintShift * 0.5;
       b += tintShift * 0.5;
 
-      // Shadows & Highlights recovery
       final lum01 = ((0.299 * r + 0.587 * g + 0.114 * b) / 255.0).clamp(0.0, 1.0);
       if (shAdj != 0) {
         final shW = math.pow(1.0 - lum01, 2.0).toDouble();
@@ -620,20 +440,17 @@ Uint8List _renderPhotoWorker(_RenderPhotoRequest req) {
         b += hiAdj * hiW;
       }
 
-      // Contrast + gentle mid-tone clarity + brightness
       final effC = cFactor * (1.0 + clarityBoost * 0.35);
       r = (r - 128.0) * effC + 128.0 + bShift;
       g = (g - 128.0) * effC + 128.0 + bShift;
       b = (b - 128.0) * effC + 128.0 + bShift;
 
-      // Gamma curve
       if ((invGamma - 1.0).abs() > 0.01) {
         r = math.pow((r / 255.0).clamp(0.0, 1.0), invGamma) * 255.0;
         g = math.pow((g / 255.0).clamp(0.0, 1.0), invGamma) * 255.0;
         b = math.pow((b / 255.0).clamp(0.0, 1.0), invGamma) * 255.0;
       }
 
-      // Saturation
       if ((satFactor - 1.0).abs() > 0.01) {
         final gray = 0.299 * r + 0.587 * g + 0.114 * b;
         r = gray + (r - gray) * satFactor;
@@ -647,9 +464,8 @@ Uint8List _renderPhotoWorker(_RenderPhotoRequest req) {
     }
   }
 
-  // 6) Gentle sharpening (avoid plastic halo)
   if (p.sharpness > 5) {
-    final s = (p.sharpness / 100.0 * 0.55).clamp(0.0, 0.55);
+    final s = (p.sharpness / 100.0 * 0.5).clamp(0.0, 0.5);
     work = img.convolution(
       work,
       filter: [
@@ -663,76 +479,13 @@ Uint8List _renderPhotoWorker(_RenderPhotoRequest req) {
   return Uint8List.fromList(img.encodeJpg(work, quality: req.jpegQuality));
 }
 
-Uint8List _morphCloseMask(Uint8List src, int w, int h) {
-  final dil = Uint8List(w * h);
-  for (int y = 0; y < h; y++) {
-    for (int x = 0; x < w; x++) {
-      int m = 0;
-      for (int dy = -1; dy <= 1; dy++) {
-        final yy = (y + dy).clamp(0, h - 1);
-        for (int dx = -1; dx <= 1; dx++) {
-          final v = src[yy * w + (x + dx).clamp(0, w - 1)];
-          if (v > m) m = v;
-        }
-      }
-      dil[y * w + x] = m;
-    }
-  }
-  final out = Uint8List(w * h);
-  for (int y = 0; y < h; y++) {
-    for (int x = 0; x < w; x++) {
-      int m = 255;
-      for (int dy = -1; dy <= 1; dy++) {
-        final yy = (y + dy).clamp(0, h - 1);
-        for (int dx = -1; dx <= 1; dx++) {
-          final v = dil[yy * w + (x + dx).clamp(0, w - 1)];
-          if (v < m) m = v;
-        }
-      }
-      out[y * w + x] = m;
-    }
-  }
-  return out;
-}
-
-Uint8List _separableBlurMask(Uint8List src, int w, int h, int radius) {
-  if (radius <= 0) return src;
-  final horiz = Uint8List(w * h);
-  for (int y = 0; y < h; y++) {
-    for (int x = 0; x < w; x++) {
-      int sum = 0, cnt = 0;
-      final x0 = math.max(0, x - radius);
-      final x1 = math.min(w - 1, x + radius);
-      for (int xx = x0; xx <= x1; xx++) {
-        sum += src[y * w + xx];
-        cnt++;
-      }
-      horiz[y * w + x] = (sum / cnt).round();
-    }
-  }
-  final out = Uint8List(w * h);
-  for (int y = 0; y < h; y++) {
-    for (int x = 0; x < w; x++) {
-      int sum = 0, cnt = 0;
-      final y0 = math.max(0, y - radius);
-      final y1 = math.min(h - 1, y + radius);
-      for (int yy = y0; yy <= y1; yy++) {
-        sum += horiz[yy * w + x];
-        cnt++;
-      }
-      out[y * w + x] = (sum / cnt).round();
-    }
-  }
-  return out;
-}
-
 PhotoEditParams _computeAutoEnhanceWorker(String path) {
   final raw = File(path).readAsBytesSync();
   final decoded = img.decodeImage(raw);
   if (decoded == null) return const PhotoEditParams();
   final small = img.copyResize(img.bakeOrientation(decoded), width: 120);
 
-  double sumR = 0, sumG = 0, sumB = 0, sumLum = 0;
+  double sumR = 0, sumB = 0, sumLum = 0;
   final lums = <double>[];
   int n = 0;
   for (final px in small) {
@@ -741,7 +494,6 @@ PhotoEditParams _computeAutoEnhanceWorker(String path) {
     final b = px.b.toDouble();
     final lum = 0.299 * r + 0.587 * g + 0.114 * b;
     sumR += r;
-    sumG += g;
     sumB += b;
     sumLum += lum;
     lums.add(lum);
@@ -754,130 +506,36 @@ PhotoEditParams _computeAutoEnhanceWorker(String path) {
   final p95 = lums[(n * 0.95).floor()];
   final range = math.max(20.0, p95 - p5);
 
-  // Target balanced natural portrait brightness (~140) without washing skin
-  final bright = ((138.0 - avgLum) * 0.28).clamp(-18.0, 22.0);
-  final contrast = ((190.0 - range) * 0.16).clamp(0.0, 20.0);
-  final shadows = p5 < 42 ? 16.0 : 6.0;
-  final highlights = p95 > 235 ? -10.0 : 0.0;
-
-  // Gentle gray-world white balance correction capped for natural skin tones
-  final avgR = sumR / n;
-  final avgB = sumB / n;
-  final temp = ((avgB - avgR) * 0.18).clamp(-10.0, 10.0);
-
   return PhotoEditParams(
-    brightness: bright,
-    contrast: contrast,
-    shadows: shadows,
-    highlights: highlights,
-    temperature: temp,
-    saturation: 6.0,
-    sharpness: 18.0,
-    clarity: 10.0,
+    brightness: ((138.0 - avgLum) * 0.26).clamp(-16.0, 20.0),
+    contrast: ((190.0 - range) * 0.15).clamp(0.0, 18.0),
+    shadows: p5 < 42 ? 14.0 : 4.0,
+    highlights: p95 > 235 ? -8.0 : 0.0,
+    temperature: (((sumB / n) - (sumR / n)) * 0.16).clamp(-8.0, 8.0),
+    saturation: 5.0,
+    sharpness: 16.0,
+    clarity: 8.0,
   );
 }
 
+/// Lightweight, crash-free Photo Studio engine (Isolate-backed, zero native ML Kit OOM).
 class PhotoStudioService {
   final _uuid = const Uuid();
 
-  /// Runs on-device ML Kit Selfie Segmentation (100% local, zero cloud upload).
-  Future<PersonAlphaMask?> segmentPerson(File imageFile) async {
-    final segmenter = SelfieSegmenter(
-      mode: SegmenterMode.single,
-      enableRawSizeMask: true,
+  /// Safely bakes EXIF orientation & caps oversized 48MP camera images to <= 1600px
+  /// so UI rendering and editing are fast and never crash from Out-Of-Memory.
+  Future<({File file, int width, int height})> normalizeForStudio(
+    File input, {
+    int maxDimension = 1600,
+  }) async {
+    final dir = await getTemporaryDirectory();
+    final outPath = p.join(dir.path, 'studio_norm_${_uuid.v4().substring(0, 8)}.jpg');
+    final dims = await Isolate.run(
+      () => _normalizeWorker(_NormalizeReq(input.path, outPath, maxDimension)),
     );
-    try {
-      final input = InputImage.fromFilePath(imageFile.path);
-      final mask = await segmenter.processImage(input);
-      if (mask == null) return null;
-      final alpha = Uint8List(mask.confidences.length);
-      for (int i = 0; i < mask.confidences.length; i++) {
-        alpha[i] = (mask.confidences[i] * 255.0).round().clamp(0, 255);
-      }
-      return PersonAlphaMask(width: mask.width, height: mask.height, alpha: alpha);
-    } finally {
-      await segmenter.close();
-    }
+    return (file: File(outPath), width: dims.width, height: dims.height);
   }
 
-  /// Runs on-device ML Kit Face Detection with landmarks for automatic passport crop alignment.
-  Future<DetectedFaceInfo?> detectPrimaryFace(File imageFile) async {
-    final detector = FaceDetector(
-      options: FaceDetectorOptions(
-        enableLandmarks: true,
-        performanceMode: FaceDetectorMode.accurate,
-      ),
-    );
-    try {
-      final raw = await imageFile.readAsBytes();
-      final decoded = img.decodeImage(raw);
-      if (decoded == null) return null;
-      final baked = img.bakeOrientation(decoded);
-
-      final input = InputImage.fromFilePath(imageFile.path);
-      final faces = await detector.processImage(input);
-      if (faces.isEmpty) return null;
-
-      // Pick largest prominent face
-      faces.sort((a, b) =>
-          (b.boundingBox.width * b.boundingBox.height)
-              .compareTo(a.boundingBox.width * a.boundingBox.height));
-      final f = faces.first;
-      final leftEye = f.landmarks[FaceLandmarkType.leftEye];
-      final rightEye = f.landmarks[FaceLandmarkType.rightEye];
-
-      return DetectedFaceInfo(
-        boundingBox: f.boundingBox,
-        imageWidth: baked.width,
-        imageHeight: baked.height,
-        leftEyeY: leftEye?.position.y.toDouble(),
-        rightEyeY: rightEye?.position.y.toDouble(),
-      );
-    } finally {
-      await detector.close();
-    }
-  }
-
-  /// Computes a normalized `[0..1]` passport crop box centered on the detected face
-  /// with proper headroom (~12-18% above crown) and shoulders framing.
-  PhotoEditParams applyFaceAwareCrop(
-    PhotoEditParams base,
-    DetectedFaceInfo face,
-    double targetAspect,
-  ) {
-    final iw = math.max(1.0, face.imageWidth.toDouble());
-    final ih = math.max(1.0, face.imageHeight.toDouble());
-    final bb = face.boundingBox;
-
-    // Face height is roughly 52% of ideal passport photo height
-    double cropH = (bb.height * 1.92) / ih;
-    double cropW = (cropH * ih * targetAspect) / iw;
-
-    // Clamp to image bounds without breaking aspect ratio
-    if (cropW > 1.0) {
-      final s = 1.0 / cropW;
-      cropW *= s;
-      cropH *= s;
-    }
-    if (cropH > 1.0) {
-      final s = 1.0 / cropH;
-      cropW *= s;
-      cropH *= s;
-    }
-
-    final faceCenterX = bb.center.dx / iw;
-    // Place face center slightly above middle (~46% down) to show shoulders cleanly
-    final faceCenterY = bb.center.dy / ih;
-
-    double x = faceCenterX - cropW * 0.5;
-    double y = faceCenterY - cropH * 0.44;
-    x = x.clamp(0.0, math.max(0.0, 1.0 - cropW));
-    y = y.clamp(0.0, math.max(0.0, 1.0 - cropH));
-
-    return base.copyWith(cropX: x, cropY: y, cropW: cropW, cropH: cropH);
-  }
-
-  /// Analyzes the photo locally and returns balanced auto-enhancement settings.
   Future<PhotoEditParams> computeAutoEnhance(File imageFile, PhotoEditParams current) async {
     final auto = await Isolate.run(() => _computeAutoEnhanceWorker(imageFile.path));
     return current.copyWith(
@@ -892,11 +550,9 @@ class PhotoStudioService {
     );
   }
 
-  /// Renders a preview or print-ready photo off the UI thread.
   Future<Uint8List> renderPhotoBytes({
     required File inputFile,
     required PhotoEditParams params,
-    PersonAlphaMask? mask,
     required int outputWidthPx,
     required int outputHeightPx,
     int jpegQuality = 95,
@@ -904,26 +560,21 @@ class PhotoStudioService {
     return Isolate.run(() => _renderPhotoWorker(_RenderPhotoRequest(
           inputPath: inputFile.path,
           params: params,
-          maskW: mask?.width,
-          maskH: mask?.height,
-          maskAlpha: mask?.alpha,
           outputWidthPx: outputWidthPx,
           outputHeightPx: outputHeightPx,
           jpegQuality: jpegQuality,
         )));
   }
 
-  /// Intelligent exact-dimension multi-copy sheet packing engine.
-  /// NEVER shrinks or distorts physical photo dimensions!
-  /// Picks portrait or landscape sheet orientation to maximize fit when `autoOrientation` is true.
+  /// Exact physical-mm multi-copy sheet packer. NEVER shrinks or distorts photo size!
   static PhotoSheetPlan computeSheetLayout({
     required double paperWidthMm,
     required double paperHeightMm,
     required double photoWidthMm,
     required double photoHeightMm,
     required int copies,
-    double marginMm = 5.0,
-    double spacingMm = 3.0,
+    double marginMm = 2.5,
+    double spacingMm = 2.0,
     bool autoOrientation = true,
     bool preferLandscape = false,
   }) {
@@ -944,7 +595,6 @@ class PhotoStudioService {
 
     final pShort = math.min(paperWidthMm, paperHeightMm);
     final pLong = math.max(paperWidthMm, paperHeightMm);
-
     final portrait = calc(pShort, pLong, false);
     final landscape = calc(pLong, pShort, true);
 
@@ -1024,7 +674,6 @@ class PhotoStudioService {
   Future<File> buildPrintSheetPdf({
     required File inputFile,
     required PhotoEditParams params,
-    PersonAlphaMask? mask,
     required PhotoSheetPlan plan,
     int dpi = 300,
     bool showCutGuides = true,
@@ -1034,16 +683,14 @@ class PhotoStudioService {
     }
 
     final safeDpi = dpi.clamp(300, 600);
-    // Keep crisp print bitmap (at least 600 px width even at 300 DPI for razor-sharp photos)
-    final pxW = (plan.photoWidthMm / kMmPerInch * safeDpi).round().clamp(600, 2400);
+    final pxW = (plan.photoWidthMm / kMmPerInch * safeDpi).round().clamp(600, 2000);
     final pxH = (pxW / (plan.photoWidthMm / math.max(0.1, plan.photoHeightMm)))
         .round()
-        .clamp(600, 2800);
+        .clamp(600, 2400);
 
     final renderedBytes = await renderPhotoBytes(
       inputFile: inputFile,
       params: params,
-      mask: mask,
       outputWidthPx: pxW,
       outputHeightPx: pxH,
       jpegQuality: 98,
