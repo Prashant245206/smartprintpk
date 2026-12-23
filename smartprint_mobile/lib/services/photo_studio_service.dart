@@ -380,10 +380,10 @@ Uint8List _renderPhotoWorker(_RenderPhotoRequest req) {
   final p = req.params;
 
   // Apply normalized crop safely
-  final cx = (p.cropX * work.width).round().clamp(0, math.max(0, work.width - 2));
-  final cy = (p.cropY * work.height).round().clamp(0, math.max(0, work.height - 2));
-  final cw = (p.cropW * work.width).round().clamp(2, work.width - cx);
-  final ch = (p.cropH * work.height).round().clamp(2, work.height - cy);
+  final cx = (p.cropX * work.width).round().clamp(0, math.max(0, work.width - 2)).toInt();
+  final cy = (p.cropY * work.height).round().clamp(0, math.max(0, work.height - 2)).toInt();
+  final cw = (p.cropW * work.width).round().clamp(2, math.max(2, work.width - cx)).toInt();
+  final ch = (p.cropH * work.height).round().clamp(2, math.max(2, work.height - cy)).toInt();
   if (cx > 0 || cy > 0 || cw < work.width || ch < work.height) {
     work = img.copyCrop(work, x: cx, y: cy, width: cw, height: ch);
   }
