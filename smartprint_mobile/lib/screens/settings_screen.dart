@@ -3,8 +3,10 @@ import 'package:provider/provider.dart';
 
 import '../providers/app_state.dart';
 import '../services/ai_photo_service.dart';
+import '../services/app_update_service.dart';
 import '../services/storage_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_update_dialog.dart';
 import '../widgets/status_badge.dart';
 import 'connectivity_screen.dart';
 import 'qr_scanner_screen.dart';
@@ -18,6 +20,7 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final _storage = StorageService();
+  final _updateService = const AppUpdateService();
   final _geminiCtrl = TextEditingController();
   final _openaiCtrl = TextEditingController();
   AiProvider _defaultAiProvider = AiProvider.gemini;
@@ -25,6 +28,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _hideOpenAi = true;
   bool _hasGeminiKey = false;
   bool _hasOpenAiKey = false;
+  bool _autoCheckUpdates = true;
+  bool _checkingUpdates = false;
 
   @override
   void initState() {
@@ -36,6 +41,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final prov = await _storage.loadAiProvider();
     final gk = await _storage.loadAiApiKey(AiProvider.gemini.id) ?? '';
     final ok = await _storage.loadAiApiKey(AiProvider.openai.id) ?? '';
+    final autoUpdates = await _updateService.isAutoCheckEnabled();
     if (!mounted) return;
     setState(() {
       _defaultAiProvider = prov == 'openai' ? AiProvider.openai : AiProvider.gemini;
@@ -43,7 +49,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _openaiCtrl.text = ok;
       _hasGeminiKey = gk.trim().isNotEmpty;
       _hasOpenAiKey = ok.trim().isNotEmpty;
+      _autoCheckUpdates = autoUpdates;
     });
+  }
+
+  Future<void> _checkForUpdatesManually() async {
+    if (_checkingUpdates) return;
+    setState(() => _checkingUpdates = true);
+    try {
+      final info = await _updateService.checkForReleaseUpdate(
+        ignoreSkipped: true,
+        throwOnNetworkError: true,
+      );
+      if (!mounted) return;
+      if (info != null) {
+        await _updateService.clearSkippedVersion();
+        if (!mounted) return;
+        await AppUpdateDialog.show(context, info, service: _updateService);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('smartprintpk v${AppVersion.version} is already up to date.'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not check releases (offline?): $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _checkingUpdates = false);
+    }
   }
 
   Future<void> _saveAiKeys() async {
@@ -390,13 +427,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 20),
 
-          // About
-          _sectionLabel(context, 'About'),
-          const Card(
-            child: ListTile(
-              leading: Icon(Icons.info_outline_rounded),
-              title: Text('smartprintpk Mobile'),
-              subtitle: Text('Version 3.0.0 • Compatible with smartprintpk Windows Receiver API v2.0'),
+          // About & App Updates
+          _sectionLabel(context, 'About & App Updates'),
+          Card(
+            child: Column(
+              children: [
+                const ListTile(
+                  leading: Icon(Icons.info_outline_rounded),
+                  title: Text('smartprintpk Mobile'),
+                  subtitle: Text(
+                    'Version ${AppVersion.version} (build ${AppVersion.buildNumber}) • Windows Receiver API v2.0',
+                  ),
+                ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  secondary: const Icon(Icons.system_update_alt_rounded),
+                  title: const Text('Auto-Check Release Updates'),
+                  subtitle: const Text(
+                    'Checks GitHub Releases on app launch (only notifies when an update is released)',
+                  ),
+                  value: _autoCheckUpdates,
+                  onChanged: (val) async {
+                    setState(() => _autoCheckUpdates = val);
+                    await _updateService.setAutoCheckEnabled(val);
+                  },
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: _checkingUpdates
+                      ? const SizedBox(
+                          width: 22,
+                          height: 22,
+                          child: CircularProgressIndicator(strokeWidth: 2.2),
+                        )
+                      : const Icon(Icons.cloud_download_outlined, color: AppTheme.primary),
+                  title: const Text('Check for Updates Now'),
+                  subtitle: const Text('Downloads & installs new official releases directly'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: _checkingUpdates ? null : _checkForUpdatesManually,
+                ),
+              ],
             ),
           ),
         ],

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/app_state.dart';
+import '../services/app_update_service.dart';
+import '../widgets/app_update_dialog.dart';
 import 'dashboard_screen.dart';
 import 'documents_screen.dart';
 import 'queue_screen.dart';
@@ -16,6 +18,25 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
+  bool _updateChecked = false;
+  final _updateService = const AppUpdateService();
+
+  @override
+  void initState() {
+    super.initState();
+    Future.delayed(const Duration(milliseconds: 2500), _checkForReleaseUpdate);
+  }
+
+  Future<void> _checkForReleaseUpdate() async {
+    if (_updateChecked || !mounted) return;
+    _updateChecked = true;
+    final enabled = await _updateService.isAutoCheckEnabled();
+    if (!enabled || !mounted) return;
+
+    final info = await _updateService.checkForReleaseUpdate();
+    if (info == null || !mounted) return;
+    await AppUpdateDialog.show(context, info, service: _updateService);
+  }
 
   void _jumpTo(int i) => setState(() => _index = i.clamp(0, 3));
 

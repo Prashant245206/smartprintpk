@@ -23,14 +23,30 @@ android {
         applicationId = "com.smartprint.mobile"
         minSdk = 23
         targetSdk = 35
-        versionCode = 8
-        versionName = "3.2.0"
+        versionCode = 9
+        versionName = "3.3.0"
         multiDexEnabled true
+    }
+
+    def releaseStorePath = System.getenv("SMARTPRINT_KEYSTORE_PATH")
+    def hasReleaseKeystore = releaseStorePath != null &&
+        !releaseStorePath.trim().isEmpty() &&
+        file(releaseStorePath).exists()
+
+    signingConfigs {
+        release {
+            if (hasReleaseKeystore) {
+                storeFile file(releaseStorePath)
+                storePassword System.getenv("SMARTPRINT_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("SMARTPRINT_KEY_ALIAS")
+                keyPassword System.getenv("SMARTPRINT_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.debug
+            signingConfig = hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
             minifyEnabled false
             shrinkResources false
         }

@@ -1,0 +1,67 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:smartprint_mobile/services/app_update_service.dart';
+
+void main() {
+  test('AppUpdateService.normalizeVersion strips v prefix and build/prerelease suffixes', () {
+    expect(AppUpdateService.normalizeVersion('v3.3.0'), '3.3.0');
+    expect(AppUpdateService.normalizeVersion('V3.3.1+10'), '3.3.1');
+    expect(AppUpdateService.normalizeVersion('3.4.0-beta.1'), '3.4.0');
+    expect(AppUpdateService.normalizeVersion('release-3.3.0'), isNull);
+    expect(AppUpdateService.normalizeVersion(''), isNull);
+  });
+
+  test('AppUpdateService.isNewerVersion compares semantic versions numerically', () {
+    expect(AppUpdateService.isNewerVersion('v3.3.1', '3.3.0'), isTrue);
+    expect(AppUpdateService.isNewerVersion('v3.10.0', '3.3.0'), isTrue);
+    expect(AppUpdateService.isNewerVersion('4.0.0', '3.9.9'), isTrue);
+    expect(AppUpdateService.isNewerVersion('v3.3.0', '3.3.0'), isFalse);
+    expect(AppUpdateService.isNewerVersion('v3.2.9', '3.3.0'), isFalse);
+    expect(AppUpdateService.isNewerVersion('invalid', '3.3.0'), isFalse);
+  });
+
+  test('AppUpdateInfo.fromGitHubJson parses official release and skips drafts/prereleases', () {
+    final draft = AppUpdateInfo.fromGitHubJson({
+      'tag_name': 'v3.4.0',
+      'draft': true,
+      'prerelease': false,
+      'assets': [],
+    });
+    expect(draft, isNull);
+
+    final pre = AppUpdateInfo.fromGitHubJson({
+      'tag_name': 'v3.4.0',
+      'draft': false,
+      'prerelease': true,
+      'assets': [],
+    });
+    expect(pre, isNull);
+
+    final official = AppUpdateInfo.fromGitHubJson({
+      'tag_name': 'v3.4.0',
+      'name': 'smartprintpk v3.4.0',
+      'body': '- Faster scanning\n- Better photo studio',
+      'html_url': 'https://github.com/Prashant245206/smartprintpk/releases/tag/v3.4.0',
+      'draft': false,
+      'prerelease': false,
+      'assets': [
+        {
+          'name': 'smartprintpk.ipa',
+          'size': 20000000,
+          'browser_download_url': 'https://example.com/smartprintpk.ipa',
+        },
+        {
+          'name': 'smartprintpk.apk',
+          'size': 45722871,
+          'browser_download_url': 'https://example.com/smartprintpk.apk',
+        },
+      ],
+    });
+
+    expect(official, isNotNull);
+    expect(official!.version, '3.4.0');
+    expect(official.apkDownloadUrl, 'https://example.com/smartprintpk.apk');
+    expect(official.apkSizeBytes, 45722871);
+    expect(official.apkSizeLabel, '43.6 MB');
+    expect(official.notes, contains('Faster scanning'));
+  });
+}

@@ -87,6 +87,25 @@ jobs:
             exit 1
           }
 
+      - name: Configure consistent Android release signing (if GitHub Secrets set)
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > /tmp/smartprint_release.jks
+            echo "SMARTPRINT_KEYSTORE_PATH=/tmp/smartprint_release.jks" >> "$GITHUB_ENV"
+            echo "SMARTPRINT_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
+            echo "SMARTPRINT_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "SMARTPRINT_KEY_PASSWORD=${KEY_PASS:-$KEYSTORE_PASS}" >> "$GITHUB_ENV"
+            echo "Using persistent release signing keystore from GitHub Secrets."
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not configured; signing with ephemeral debug keystore. Configure keystore secrets for seamless in-place OTA updates."
+          fi
+
       - name: Build release Android APK
         run: |
           set -o pipefail
