@@ -5,12 +5,8 @@ on:
   push:
     branches:
       - main
-    paths:
-      - "smartprint_mobile/**"
-      - ".github/workflows/build_mobile.yml"
-  release:
-    types:
-      - published
+    tags:
+      - "v*"
 
 permissions:
   contents: write
@@ -123,17 +119,19 @@ jobs:
           retention-days: 30
 
       - name: Prepare smartprintpk.apk for GitHub Release
-        if: github.event_name == 'release'
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/smartprintpk.apk
 
-      - name: Attach APK to GitHub Release
-        if: github.event_name == 'release'
+      - name: Publish GitHub Release with smartprintpk.apk
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          generate_release_notes: true
           files: smartprint_mobile/build/app/outputs/flutter-apk/smartprintpk.apk
 
   ios-unsigned:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     defaults:
       run:
@@ -190,7 +188,8 @@ jobs:
           retention-days: 30
 
       - name: Attach smartprintpk.ipa to GitHub Release
-        if: github.event_name == 'release'
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          generate_release_notes: true
           files: smartprint_mobile/smartprintpk.ipa

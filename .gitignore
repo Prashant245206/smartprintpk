@@ -23,3 +23,8 @@ smartprint_mobile/ios/Flutter/Flutter.podspec
 Thumbs.db
 .vscode/
 .idea/
+
+# Signing keystores & secret backups (NEVER commit)
+*.jks
+*.keystore
+smartprint_keystore_backup/
