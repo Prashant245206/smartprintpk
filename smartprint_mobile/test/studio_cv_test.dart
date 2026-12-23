@@ -178,4 +178,30 @@ void main() {
     expect(AiProviderMeta.fromId('gemini'), AiProvider.gemini);
     expect(AiProviderMeta.fromId('openai'), AiProvider.openai);
   });
+
+  test('PhotoStudioService.computeSheetLayout places photos at top of page by default', () {
+    final topPlan = PhotoStudioService.computeSheetLayout(
+      paperWidthMm: 210.0,
+      paperHeightMm: 297.0,
+      photoWidthMm: 30.48,
+      photoHeightMm: 38.1,
+      copies: 6,
+      marginMm: 2.5,
+      spacingMm: 2.0,
+    );
+    expect(topPlan.fitsOnPaper, isTrue);
+    expect(topPlan.sheets.first.first.yMm, closeTo(2.5, 0.01));
+
+    final centerPlan = PhotoStudioService.computeSheetLayout(
+      paperWidthMm: 210.0,
+      paperHeightMm: 297.0,
+      photoWidthMm: 30.48,
+      photoHeightMm: 38.1,
+      copies: 6,
+      marginMm: 2.5,
+      spacingMm: 2.0,
+      alignTop: false,
+    );
+    expect(centerPlan.sheets.first.first.yMm, greaterThan(50.0));
+  });
 }

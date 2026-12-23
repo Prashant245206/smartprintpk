@@ -258,7 +258,10 @@ class ImageToolsService {
     required double gap,
   }) {
     if (chunk.length == 1 || layout == CollageLayout.single) {
-      return pw.Center(child: _cell(chunk.first, pwFit));
+      return pw.Align(
+        alignment: pw.Alignment.topCenter,
+        child: _cell(chunk.first, pwFit),
+      );
     }
 
     switch (layout) {

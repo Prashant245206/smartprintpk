@@ -68,6 +68,7 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
   int _renderDpi = 600;
   bool _autoSheetOrient = true;
   bool _sheetLandscape = false;
+  bool _alignTop = true;
 
   static const _quickCopyOptions = [6, 12, 2, 4, 8, 10, 16, 20];
 
@@ -604,6 +605,7 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
       spacingMm: _sheetSpacingMm,
       autoOrientation: _autoSheetOrient,
       preferLandscape: _sheetLandscape,
+      alignTop: _alignTop,
     );
     if (!plan.fitsOnPaper) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -702,6 +704,7 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
       spacingMm: _sheetSpacingMm,
       autoOrientation: _autoSheetOrient,
       preferLandscape: _sheetLandscape,
+      alignTop: _alignTop,
     );
 
     return Scaffold(
@@ -1420,6 +1423,14 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
               onSelectionChanged: (s) => setState(() => _renderDpi = s.first),
             ),
           ],
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          title: const Text('Place photos at top of page'),
+          subtitle: const Text('Starts from top edge so unused bottom glossy sheet stays reusable'),
+          value: _alignTop,
+          onChanged: (v) => setState(() => _alignTop = v),
         ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,

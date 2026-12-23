@@ -613,6 +613,7 @@ class PhotoStudioService {
     double spacingMm = 2.0,
     bool autoOrientation = true,
     bool preferLandscape = false,
+    bool alignTop = true,
   }) {
     final safeCopies = math.max(1, copies);
     final safeMargin = math.max(0.0, marginMm);
@@ -671,7 +672,9 @@ class PhotoStudioService {
       final blockW = usedCols * photoWidthMm + (usedCols - 1) * safeSpacing;
       final blockH = usedRows * photoHeightMm + (usedRows - 1) * safeSpacing;
       final startX = (chosen.pw - blockW) * 0.5;
-      final startY = safeMargin + math.max(0.0, (chosen.ph - safeMargin * 2 - blockH) * 0.5);
+      final startY = alignTop
+          ? safeMargin
+          : safeMargin + math.max(0.0, (chosen.ph - safeMargin * 2 - blockH) * 0.5);
 
       final rects = <PlacedPhotoRect>[];
       for (int i = 0; i < countThisSheet; i++) {

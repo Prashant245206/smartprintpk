@@ -10,8 +10,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// Central version descriptor — keep synced with pubspec.yaml & android/app/build.gradle.
 class AppVersion {
-  static const String version = '3.3.1';
-  static const int buildNumber = 10;
+  static const String version = '3.3.2';
+  static const int buildNumber = 11;
   static const String display = '$version+$buildNumber';
 }
 
