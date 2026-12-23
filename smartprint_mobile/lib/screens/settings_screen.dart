@@ -21,11 +21,14 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   final _storage = StorageService();
   final _updateService = const AppUpdateService();
+  final _removeBgCtrl = TextEditingController();
   final _geminiCtrl = TextEditingController();
   final _openaiCtrl = TextEditingController();
-  AiProvider _defaultAiProvider = AiProvider.gemini;
+  AiProvider _defaultAiProvider = AiProvider.removebg;
+  bool _hideRemoveBg = true;
   bool _hideGemini = true;
   bool _hideOpenAi = true;
+  bool _hasRemoveBgKey = false;
   bool _hasGeminiKey = false;
   bool _hasOpenAiKey = false;
   bool _autoCheckUpdates = true;
@@ -39,14 +42,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _loadAiSettings() async {
     final prov = await _storage.loadAiProvider();
+    final rk = await _storage.loadAiApiKey(AiProvider.removebg.id) ?? '';
     final gk = await _storage.loadAiApiKey(AiProvider.gemini.id) ?? '';
     final ok = await _storage.loadAiApiKey(AiProvider.openai.id) ?? '';
     final autoUpdates = await _updateService.isAutoCheckEnabled();
     if (!mounted) return;
     setState(() {
-      _defaultAiProvider = prov == 'openai' ? AiProvider.openai : AiProvider.gemini;
+      _defaultAiProvider = rk.trim().isNotEmpty && prov == 'gemini' && gk.trim().isEmpty
+          ? AiProvider.removebg
+          : AiProviderMeta.fromId(prov);
+      _removeBgCtrl.text = rk;
       _geminiCtrl.text = gk;
       _openaiCtrl.text = ok;
+      _hasRemoveBgKey = rk.trim().isNotEmpty;
       _hasGeminiKey = gk.trim().isNotEmpty;
       _hasOpenAiKey = ok.trim().isNotEmpty;
       _autoCheckUpdates = autoUpdates;
@@ -85,20 +93,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _saveAiKeys() async {
     await _storage.saveAiProvider(_defaultAiProvider.id);
+    await _storage.saveAiApiKey(AiProvider.removebg.id, _removeBgCtrl.text);
     await _storage.saveAiApiKey(AiProvider.gemini.id, _geminiCtrl.text);
     await _storage.saveAiApiKey(AiProvider.openai.id, _openaiCtrl.text);
     if (!mounted) return;
     setState(() {
+      _hasRemoveBgKey = _removeBgCtrl.text.trim().isNotEmpty;
       _hasGeminiKey = _geminiCtrl.text.trim().isNotEmpty;
       _hasOpenAiKey = _openaiCtrl.text.trim().isNotEmpty;
     });
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('AI Studio API keys saved securely on-device.')),
+      const SnackBar(content: Text('Photo Studio API keys saved securely on-device.')),
     );
   }
 
   @override
   void dispose() {
+    _removeBgCtrl.dispose();
     _geminiCtrl.dispose();
     _openaiCtrl.dispose();
     super.dispose();
@@ -208,8 +219,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 20),
 
-          // One-Time AI Studio API Keys Card
-          _sectionLabel(context, 'Photo Studio AI Keys (One-Time Setup)'),
+          // One-Time AI & Background Removal API Keys Card
+          _sectionLabel(context, 'Photo Studio BG & AI Keys (One-Time Setup)'),
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -219,8 +230,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text('Default AI Provider', style: TextStyle(fontWeight: FontWeight.w600)),
-                      if (_hasGeminiKey || _hasOpenAiKey)
+                      const Text('Default BG Provider', style: TextStyle(fontWeight: FontWeight.w600)),
+                      if (_hasRemoveBgKey || _hasGeminiKey || _hasOpenAiKey)
                         StatusBadge(
                           label: '${_defaultAiProvider.label} Ready',
                           color: AppTheme.success,
@@ -232,8 +243,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     width: double.infinity,
                     child: SegmentedButton<AiProvider>(
                       segments: const [
-                        ButtonSegment(value: AiProvider.gemini, label: Text('Google Gemini')),
-                        ButtonSegment(value: AiProvider.openai, label: Text('OpenAI GPT')),
+                        ButtonSegment(value: AiProvider.removebg, label: Text('remove.bg')),
+                        ButtonSegment(value: AiProvider.gemini, label: Text('Gemini')),
+                        ButtonSegment(value: AiProvider.openai, label: Text('OpenAI')),
                       ],
                       selected: {_defaultAiProvider},
                       onSelectionChanged: (s) => setState(() => _defaultAiProvider = s.first),
@@ -241,10 +253,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   const SizedBox(height: 12),
                   TextField(
+                    controller: _removeBgCtrl,
+                    obscureText: _hideRemoveBg,
+                    decoration: InputDecoration(
+                      labelText: 'remove.bg API Key (Recommended)',
+                      hintText: 'Get free key at remove.bg/api',
+                      prefixIcon: const Icon(Icons.auto_fix_high_rounded),
+                      suffixIcon: IconButton(
+                        icon: Icon(_hideRemoveBg ? Icons.visibility : Icons.visibility_off),
+                        onPressed: () => setState(() => _hideRemoveBg = !_hideRemoveBg),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
                     controller: _geminiCtrl,
                     obscureText: _hideGemini,
                     decoration: InputDecoration(
-                      labelText: 'Gemini API Key',
+                      labelText: 'Gemini API Key (Optional)',
                       hintText: 'AIza...',
                       prefixIcon: const Icon(Icons.key_rounded),
                       suffixIcon: IconButton(
@@ -258,7 +284,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     controller: _openaiCtrl,
                     obscureText: _hideOpenAi,
                     decoration: InputDecoration(
-                      labelText: 'OpenAI GPT API Key',
+                      labelText: 'OpenAI GPT API Key (Optional)',
                       hintText: 'sk-...',
                       prefixIcon: const Icon(Icons.key_rounded),
                       suffixIcon: IconButton(

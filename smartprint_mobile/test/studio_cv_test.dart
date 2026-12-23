@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smartprint_mobile/models/document_item.dart';
 import 'package:smartprint_mobile/models/printer_info.dart';
+import 'package:smartprint_mobile/services/ai_photo_service.dart';
 import 'package:smartprint_mobile/services/cv_engine.dart';
 import 'package:smartprint_mobile/services/photo_studio_service.dart';
 import 'package:smartprint_mobile/services/scanner_service.dart';
@@ -165,5 +166,16 @@ void main() {
     expect(kEAadhaarStripWidthMm, closeTo(170.18, 0.05));
     expect(kEAadhaarStripHeightMm, closeTo(56.64, 0.05));
     expect(kEAadhaarStripAspect, closeTo(3.004, 0.01));
+  });
+
+  test('Photo Studio shop defaults use thin black border and white cutout background', () {
+    const p = PhotoEditParams();
+    expect(p.borderStyle, PhotoBorderStyle.black);
+    expect(p.effectiveBorderColorArgb, 0xFF000000);
+    expect(p.borderThicknessMm, closeTo(0.35, 0.01));
+    expect(p.backgroundColorArgb, 0xFFFFFFFF);
+    expect(AiProviderMeta.fromId('removebg'), AiProvider.removebg);
+    expect(AiProviderMeta.fromId('gemini'), AiProvider.gemini);
+    expect(AiProviderMeta.fromId('openai'), AiProvider.openai);
   });
 }

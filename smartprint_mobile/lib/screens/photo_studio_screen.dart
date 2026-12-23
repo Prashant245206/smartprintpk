@@ -44,6 +44,7 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
   final _customCopiesCtrl = TextEditingController(text: '6');
 
   File? _sourceFile;
+  bool _hasAlphaCutout = false;
   Uint8List? _renderedPreview;
   Uint8List? _originalThumb;
   Timer? _debounceRender;
@@ -134,18 +135,28 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
     }
   }
 
-  Future<void> _loadPhoto(File rawFile) async {
+  Future<void> _loadPhoto(File rawFile, {bool keepStyle = false}) async {
     setState(() {
       _busy = true;
       _busyText = 'Optimizing photo safely...';
     });
     try {
-      // Safe off-thread normalization (prevents OOM crashes on high-MP phone photos)
+      // Safe off-thread normalization (prevents OOM crashes & keeps PNG transparency from remove.bg)
       final norm = await _studio.normalizeForStudio(rawFile, maxDimension: 1600);
       final normBytes = await norm.file.readAsBytes();
       _sourceFile = norm.file;
+      _hasAlphaCutout = norm.hasAlpha;
       _originalThumb = normBytes;
+      final prevStyle = _params;
       _history.reset();
+      if (keepStyle) {
+        _history.current = prevStyle.copyWith(
+          cropX: 0.0,
+          cropY: 0.0,
+          cropW: 1.0,
+          cropH: 1.0,
+        );
+      }
 
       // Keep full uncropped framing matching target aspect (no surprise crop on upload!)
       final srcAspect = norm.width / math.max(1.0, norm.height.toDouble());
@@ -203,17 +214,20 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
   Future<void> _openPrecisionCrop() async {
     final f = _sourceFile;
     if (f == null) return;
+    final (pw, ph, label) = _activePhotoSizeMm();
     final cropped = await Navigator.of(context).push<File>(
       MaterialPageRoute(
         builder: (_) => PerspectiveCropScreen(
           imageFile: f,
-          title: 'Crop Portrait',
+          title: 'Crop $label',
           lockRectangle: true,
+          forcedAspect: pw / math.max(0.1, ph),
+          showPassportGuides: true,
         ),
       ),
     );
     if (cropped != null && mounted) {
-      await _loadPhoto(cropped);
+      await _loadPhoto(cropped, keepStyle: true);
     }
   }
 
@@ -266,18 +280,27 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
     }
   }
 
-  /// Uses saved one-time API key from Settings for instant AI Passport Background & Enhancement.
+  /// Uses saved one-time API key from Settings (remove.bg / Gemini / OpenAI) for instant BG removal.
   Future<void> _runSavedAiOrSheet({bool forceSheet = false}) async {
     final f = _sourceFile;
     if (f == null) return;
 
-    final savedProvId = await _storage.loadAiProvider();
-    final savedProv = savedProvId == 'openai' ? AiProvider.openai : AiProvider.gemini;
-    final savedKey = (await _storage.loadAiApiKey(savedProv.id))?.trim() ?? '';
-
-    if (!forceSheet && savedKey.isNotEmpty) {
-      await _executeAiEdit(f, savedProv, savedKey, 'pure solid white', '');
-      return;
+    if (!forceSheet) {
+      final savedProvId = await _storage.loadAiProvider();
+      final preferred = AiProviderMeta.fromId(savedProvId);
+      final order = <AiProvider>[
+        preferred,
+        AiProvider.removebg,
+        AiProvider.gemini,
+        AiProvider.openai,
+      ];
+      for (final p in order) {
+        final key = (await _storage.loadAiApiKey(p.id))?.trim() ?? '';
+        if (key.isNotEmpty) {
+          await _executeAiEdit(f, p, key, 'pure solid white', '');
+          return;
+        }
+      }
     }
     await _openAiStudioSheet();
   }
@@ -291,7 +314,9 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
   ) async {
     setState(() {
       _busy = true;
-      _busyText = 'AI Passport Processing (${provider.label})...';
+      _busyText = provider == AiProvider.removebg
+          ? 'Removing background via remove.bg...'
+          : 'AI Passport Processing (${provider.label})...';
     });
     try {
       final resultFile = await _aiService.editPassportPhoto(
@@ -301,10 +326,10 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
         backgroundName: bgName,
         extraInstruction: extraInstruction,
       );
-      await _loadPhoto(resultFile);
+      await _loadPhoto(resultFile, keepStyle: true);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('AI passport photo ready via ${provider.label}!')),
+          SnackBar(content: Text('Background updated via ${provider.label}!')),
         );
       }
     } catch (e) {
@@ -326,12 +351,22 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
     if (f == null) return;
 
     final savedProviderId = await _storage.loadAiProvider();
-    AiProvider provider = savedProviderId == 'openai' ? AiProvider.openai : AiProvider.gemini;
+    AiProvider provider = AiProviderMeta.fromId(savedProviderId);
+    final removeBgKey = await _storage.loadAiApiKey(AiProvider.removebg.id) ?? '';
     final geminiKey = await _storage.loadAiApiKey(AiProvider.gemini.id) ?? '';
     final openaiKey = await _storage.loadAiApiKey(AiProvider.openai.id) ?? '';
-    final keyCtrl = TextEditingController(
-      text: provider == AiProvider.gemini ? geminiKey : openaiKey,
-    );
+    String keyFor(AiProvider p) {
+      switch (p) {
+        case AiProvider.removebg:
+          return removeBgKey;
+        case AiProvider.gemini:
+          return geminiKey;
+        case AiProvider.openai:
+          return openaiKey;
+      }
+    }
+
+    final keyCtrl = TextEditingController(text: keyFor(provider));
     final promptCtrl = TextEditingController();
     String bgName = 'pure solid white';
 
@@ -348,10 +383,10 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('AI Passport Studio', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+                const Text('Background Removal & AI Studio', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
                 const SizedBox(height: 4),
                 Text(
-                  'Replaces background cleanly & balances lighting using your saved API key (Settings → AI Keys).',
+                  'Use remove.bg for 100% real-face cutout (recommended for shops) or Gemini / OpenAI GPT.',
                   style: Theme.of(ctx).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 14),
@@ -359,14 +394,15 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
                   width: double.infinity,
                   child: SegmentedButton<AiProvider>(
                     segments: const [
+                      ButtonSegment(value: AiProvider.removebg, label: Text('remove.bg')),
                       ButtonSegment(value: AiProvider.gemini, label: Text('Gemini')),
-                      ButtonSegment(value: AiProvider.openai, label: Text('OpenAI GPT')),
+                      ButtonSegment(value: AiProvider.openai, label: Text('OpenAI')),
                     ],
                     selected: {provider},
                     onSelectionChanged: (s) {
                       setSheetState(() {
                         provider = s.first;
-                        keyCtrl.text = provider == AiProvider.gemini ? geminiKey : openaiKey;
+                        keyCtrl.text = keyFor(provider);
                       });
                     },
                   ),
@@ -382,31 +418,37 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                const Text('Background Color', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 8,
-                  children: const [
-                    ('White', 'pure solid white'),
-                    ('Light Blue', 'clean light blue'),
-                    ('Royal Blue', 'studio royal blue'),
-                    ('Light Grey', 'soft light grey'),
-                  ]
-                      .map((e) => ChoiceChip(
-                            label: Text(e.$1, style: const TextStyle(fontSize: 12)),
-                            selected: bgName == e.$2,
-                            onSelected: (_) => setSheetState(() => bgName = e.$2),
-                          ))
-                      .toList(),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: promptCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Optional extra request',
-                    hintText: 'e.g. Dark formal blazer & white shirt',
+                if (provider != AiProvider.removebg) ...[
+                  const Text('Background Color', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    children: const [
+                      ('White', 'pure solid white'),
+                      ('Light Blue', 'clean light blue'),
+                      ('Royal Blue', 'studio royal blue'),
+                      ('Light Grey', 'soft light grey'),
+                    ]
+                        .map((e) => ChoiceChip(
+                              label: Text(e.$1, style: const TextStyle(fontSize: 12)),
+                              selected: bgName == e.$2,
+                              onSelected: (_) => setSheetState(() => bgName = e.$2),
+                            ))
+                        .toList(),
                   ),
-                ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: promptCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Optional extra request',
+                      hintText: 'e.g. Dark formal blazer & white shirt',
+                    ),
+                  ),
+                ] else
+                  Text(
+                    'Tip: remove.bg returns a transparent PNG cutout so you can switch White / Blue / Grey / Red backgrounds instantly without extra credits.',
+                    style: Theme.of(ctx).textTheme.bodySmall,
+                  ),
                 const SizedBox(height: 16),
                 SizedBox(
                   width: double.infinity,
@@ -417,7 +459,11 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
                       if (ctx.mounted) Navigator.pop(ctx, true);
                     },
                     icon: const Icon(Icons.auto_awesome),
-                    label: Text('Run AI (${provider.label})'),
+                    label: Text(
+                      provider == AiProvider.removebg
+                          ? 'Remove Background (remove.bg)'
+                          : 'Run AI (${provider.label})',
+                    ),
                   ),
                 ),
               ],
@@ -436,6 +482,111 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
       return;
     }
     await _executeAiEdit(f, provider, apiKey, bgName, promptCtrl.text.trim());
+  }
+
+  Future<void> _openSinglePhotoPreview() async {
+    final f = _sourceFile;
+    if (f == null) return;
+    final (photoW, photoH, photoLabel) = _activePhotoSizeMm();
+    if (_renderedPreview == null) {
+      await _refreshPreview();
+    }
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        insetPadding: const EdgeInsets.all(16),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Photo Print Preview',
+                        style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800),
+                      ),
+                      Text(
+                        '${photoW.toStringAsFixed(1)}×${photoH.toStringAsFixed(1)} mm ($photoLabel) • $_renderDpi DPI',
+                        style: Theme.of(ctx).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded),
+                    onPressed: () => Navigator.pop(ctx),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Flexible(
+                child: Container(
+                  padding: const EdgeInsets.all(18),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0E1525),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: InteractiveViewer(
+                    minScale: 0.8,
+                    maxScale: 4.0,
+                    child: Center(
+                      child: AspectRatio(
+                        aspectRatio: photoW / math.max(0.1, photoH),
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            border: _params.borderStyle != PhotoBorderStyle.none &&
+                                    _params.borderThicknessMm > 0
+                                ? Border.all(
+                                    color: Color(_params.effectiveBorderColorArgb),
+                                    width: (_params.borderThicknessMm * 3.0).clamp(1.0, 10.0),
+                                  )
+                                : null,
+                            boxShadow: [
+                              BoxShadow(color: Colors.black.withOpacity(0.5), blurRadius: 16),
+                            ],
+                          ),
+                          child: _renderedPreview != null
+                              ? Image.memory(_renderedPreview!, fit: BoxFit.fill)
+                              : Image.file(f, fit: BoxFit.cover),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('Back to Edit'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        _openSheetPreview();
+                      },
+                      icon: const Icon(Icons.grid_view_rounded, size: 18),
+                      label: Text('Sheet ($_copies×)'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _openSheetPreview() async {
@@ -702,13 +853,13 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
                             ),
                             onPressed: _busy ? null : () => _runSavedAiOrSheet(),
                             icon: const Icon(Icons.auto_awesome, size: 16),
-                            label: const Text('AI Studio (White BG)',
+                            label: const Text('Remove BG (White)',
                                 style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
                           ),
                         ),
                         const SizedBox(width: 6),
                         IconButton.filledTonal(
-                          tooltip: 'AI options & prompt',
+                          tooltip: 'Switch provider (remove.bg / Gemini / OpenAI)',
                           visualDensity: VisualDensity.compact,
                           icon: const Icon(Icons.tune_rounded, size: 18),
                           onPressed: _busy ? null : () => _runSavedAiOrSheet(forceSheet: true),
@@ -718,7 +869,7 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
                           style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10)),
                           onPressed: _busy ? null : _openPrecisionCrop,
                           icon: const Icon(Icons.crop_free_rounded, size: 16),
-                          label: const Text('Crop', style: TextStyle(fontSize: 12.5)),
+                          label: Text('Crop $photoLabel', style: const TextStyle(fontSize: 12)),
                         ),
                       ],
                     ),
@@ -763,7 +914,7 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
                         children: [
                           _tabChip(0, Icons.crop_rounded, 'Size & Crop'),
                           _tabChip(1, Icons.tune_rounded, 'Enhance'),
-                          _tabChip(2, Icons.border_outer_rounded, 'Border'),
+                          _tabChip(2, Icons.border_outer_rounded, 'Border & BG'),
                           _tabChip(3, Icons.grid_view_rounded, 'Copies & Print'),
                         ],
                       ),
@@ -790,16 +941,30 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
                       color: Theme.of(context).cardTheme.color,
                       border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
                     ),
-                    child: SizedBox(
-                      width: double.infinity,
-                      child: FilledButton.icon(
-                        onPressed: _busy ? null : _openSheetPreview,
-                        icon: const Icon(Icons.preview_rounded, size: 19),
-                        label: Text(
-                          'Preview Sheet ($_copies × $photoLabel on $paperLabel)',
-                          style: const TextStyle(fontWeight: FontWeight.w700),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: _busy ? null : _openSinglePhotoPreview,
+                            icon: const Icon(Icons.zoom_in_rounded, size: 18),
+                            label: const Text('Preview Photo'),
+                          ),
                         ),
-                      ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          flex: 2,
+                          child: FilledButton.icon(
+                            onPressed: _busy ? null : _openSheetPreview,
+                            icon: const Icon(Icons.grid_view_rounded, size: 18),
+                            label: Text(
+                              'Sheet ($_copies × $photoLabel)',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ],
@@ -829,7 +994,7 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
               ),
               SizedBox(height: 6),
               Text(
-                'Fast, lightweight studio using Gemini / OpenAI GPT for AI white background & clean framing, exact 1.2×1.5 in sizing, and 600 DPI High-Gloss sheets.',
+                'Shop-grade studio: crop 1.2×1.5 in, remove background via remove.bg / Gemini / OpenAI, add thin black border, preview, and print 6 or 12+ copies at 300/600 DPI.',
                 style: TextStyle(color: Colors.white70, fontSize: 13, height: 1.4),
               ),
             ],
@@ -1043,12 +1208,58 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
   }
 
   Widget _buildBorderControls() {
+    const bgSwatches = [
+      ('White', 0xFFFFFFFF),
+      ('Light Blue', 0xFFD9EEFF),
+      ('Sky Blue', 0xFF93C5FD),
+      ('Royal Blue', 0xFF1E4F9C),
+      ('Grey', 0xFFE5E7EB),
+      ('Red', 0xFFDC2626),
+    ];
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (_hasAlphaCutout) ...[
+          const Text('Cutout Background Color (Instant)', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5)),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: bgSwatches
+                .map((bg) => ChoiceChip(
+                      avatar: Container(
+                        width: 14,
+                        height: 14,
+                        decoration: BoxDecoration(
+                          color: Color(bg.$2),
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Colors.black38),
+                        ),
+                      ),
+                      label: Text(bg.$1, style: const TextStyle(fontSize: 11.5)),
+                      selected: _params.backgroundColorArgb == bg.$2,
+                      onSelected: (_) => _commitParams(
+                        _params.copyWith(backgroundColorArgb: bg.$2),
+                      ),
+                    ))
+                .toList(),
+          ),
+          const SizedBox(height: 12),
+        ],
+        const Text('Photo Border', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5)),
+        const SizedBox(height: 6),
         Wrap(
           spacing: 8,
           children: [
+            ChoiceChip(
+              label: const Text('Thin Black'),
+              selected: _params.borderStyle == PhotoBorderStyle.black,
+              onSelected: (_) => _commitParams(
+                _params.copyWith(borderStyle: PhotoBorderStyle.black, borderThicknessMm: 0.35),
+                render: false,
+              ),
+            ),
             ChoiceChip(
               label: const Text('None'),
               selected: _params.borderStyle == PhotoBorderStyle.none,
@@ -1058,11 +1269,6 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
               label: const Text('White'),
               selected: _params.borderStyle == PhotoBorderStyle.white,
               onSelected: (_) => _commitParams(_params.copyWith(borderStyle: PhotoBorderStyle.white), render: false),
-            ),
-            ChoiceChip(
-              label: const Text('Black'),
-              selected: _params.borderStyle == PhotoBorderStyle.black,
-              onSelected: (_) => _commitParams(_params.copyWith(borderStyle: PhotoBorderStyle.black), render: false),
             ),
             ActionChip(
               avatar: const Icon(Icons.palette_outlined, size: 16),
@@ -1076,10 +1282,10 @@ class _PhotoStudioScreenState extends State<PhotoStudioScreen> {
           _slider(
             'Border Thickness',
             _params.borderThicknessMm,
-            0.2,
-            3.0,
+            0.15,
+            2.5,
             (v) => _commitParams(_params.copyWith(borderThicknessMm: v), render: false),
-            '${_params.borderThicknessMm.toStringAsFixed(1)} mm',
+            '${_params.borderThicknessMm.toStringAsFixed(2)} mm',
           ),
       ],
     );

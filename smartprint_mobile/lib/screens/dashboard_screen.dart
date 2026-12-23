@@ -284,7 +284,7 @@ class DashboardScreen extends StatelessWidget {
                 _PrimaryActionCard(
                   icon: Icons.portrait_rounded,
                   title: 'Photo Studio',
-                  subtitle: 'AI BG, 1.2×1.5" & sheets',
+                  subtitle: 'remove.bg, 1.2×1.5" & sheets',
                   color: const Color(0xFFDB2777),
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute(builder: (_) => const PhotoStudioScreen()),

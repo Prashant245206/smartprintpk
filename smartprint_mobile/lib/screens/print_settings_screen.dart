@@ -1,3 +1,6 @@
+import 'dart:io';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -5,6 +8,7 @@ import '../models/document_item.dart';
 import '../models/print_settings.dart';
 import '../models/printer_info.dart';
 import '../providers/app_state.dart';
+import '../theme/app_theme.dart';
 
 class PrintSettingsScreen extends StatefulWidget {
   final DocumentItem document;
@@ -50,12 +54,161 @@ class _PrintSettingsScreenState extends State<PrintSettingsScreen> {
     }
   }
 
+  double _paperAspect(PrinterCapabilities caps) {
+    double w = 210.0;
+    double h = 297.0;
+    for (final ps in caps.paperSizes) {
+      if (ps.name == _settings.paperSize && ps.widthMm != null && ps.heightMm != null) {
+        w = ps.widthMm!;
+        h = ps.heightMm!;
+        break;
+      }
+    }
+    final name = _settings.paperSize.toLowerCase();
+    if (name.contains('4x6') || name.contains('4×6')) {
+      w = 101.6;
+      h = 152.4;
+    } else if (name.contains('5x7') || name.contains('5×7')) {
+      w = 127.0;
+      h = 177.8;
+    } else if (name.contains('a5')) {
+      w = 148.0;
+      h = 210.0;
+    } else if (name.contains('letter')) {
+      w = 215.9;
+      h = 279.4;
+    }
+    final shortSide = math.min(w, h);
+    final longSide = math.max(w, h);
+    return _settings.orientation == 'landscape' ? (longSide / shortSide) : (shortSide / longSide);
+  }
+
+  static const ColorFilter _grayscaleFilter = ColorFilter.matrix([
+    0.2126, 0.7152, 0.0722, 0, 0,
+    0.2126, 0.7152, 0.0722, 0, 0,
+    0.2126, 0.7152, 0.0722, 0, 0,
+    0,      0,      0,      1, 0,
+  ]);
+
+  BoxFit _previewBoxFit() {
+    switch (_settings.scaling) {
+      case 'fill':
+        return BoxFit.cover;
+      case 'actual':
+        return BoxFit.scaleDown;
+      case 'fit':
+      default:
+        return BoxFit.contain;
+    }
+  }
+
+  Widget _buildPaperPhotoPreview(File imgFile, PrinterCapabilities caps, {bool compact = true}) {
+    final aspect = _paperAspect(caps);
+    final isMono = _settings.colorMode == 'monochrome';
+    final padFraction = _settings.borderless ? 0.0 : (_settings.marginMm / 210.0).clamp(0.0, 0.14);
+
+    Widget imgWidget = Image.file(imgFile, fit: _previewBoxFit());
+    if (isMono) {
+      imgWidget = ColorFiltered(colorFilter: _grayscaleFilter, child: imgWidget);
+    }
+
+    return AspectRatio(
+      aspectRatio: aspect,
+      child: LayoutBuilder(
+        builder: (ctx, box) {
+          final pad = box.maxWidth * padFraction;
+          return Container(
+            padding: EdgeInsets.all(pad),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withOpacity(0.4),
+                  blurRadius: compact ? 10 : 18,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: ClipRect(child: imgWidget),
+          );
+        },
+      ),
+    );
+  }
+
+  void _openFullPhotoPrintPreview(File imgFile, PrinterCapabilities caps) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        insetPadding: const EdgeInsets.all(14),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Photo Print Preview',
+                          style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800),
+                        ),
+                        Text(
+                          '${_settings.paperSize} • ${_settings.orientation} • ${_settings.scaling.toUpperCase()} • ${_settings.colorMode == 'monochrome' ? 'B&W' : 'Color'}',
+                          style: Theme.of(ctx).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded),
+                    onPressed: () => Navigator.pop(ctx),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Flexible(
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0E1525),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: InteractiveViewer(
+                    minScale: 0.8,
+                    maxScale: 4.5,
+                    child: Center(child: _buildPaperPhotoPreview(imgFile, caps, compact: false)),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Done Preview'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
     final caps = state.selectedPrinter?.capabilities ?? const PrinterCapabilities();
     final papers = caps.paperSizes.map((e) => e.name).toList();
     if (papers.isEmpty) papers.addAll(['A4', 'A5', 'Letter']);
+    final imageFile = widget.document.isImage ? File(widget.document.path) : null;
+    final hasPhotoPreview = imageFile != null && imageFile.existsSync();
 
     return Scaffold(
       appBar: AppBar(
@@ -135,6 +288,50 @@ class _PrintSettingsScreenState extends State<PrintSettingsScreen> {
           if (caps.driverNotes != null) ...[
             const SizedBox(height: 6),
             Text(caps.driverNotes!, style: Theme.of(context).textTheme.bodySmall),
+          ],
+          if (hasPhotoPreview) ...[
+            const SizedBox(height: 12),
+            Card(
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 10, 8, 6),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.preview_rounded, size: 18, color: AppTheme.primary),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Print Preview (${_settings.paperSize})',
+                              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                            ),
+                          ],
+                        ),
+                        TextButton.icon(
+                          onPressed: () => _openFullPhotoPrintPreview(imageFile, caps),
+                          icon: const Icon(Icons.zoom_in_rounded, size: 17),
+                          label: const Text('Zoom'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: () => _openFullPhotoPrintPreview(imageFile, caps),
+                    child: Container(
+                      width: double.infinity,
+                      height: 190,
+                      color: const Color(0xFF0E1525),
+                      padding: const EdgeInsets.all(14),
+                      child: Center(child: _buildPaperPhotoPreview(imageFile, caps)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ],
           const SizedBox(height: 14),
 

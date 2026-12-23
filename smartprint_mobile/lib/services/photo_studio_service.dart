@@ -147,6 +147,7 @@ class PhotoEditParams {
   final PhotoBorderStyle borderStyle;
   final int borderColorArgb;
   final double borderThicknessMm;
+  final int backgroundColorArgb;
 
   // Normalized crop rectangle within source image `[0..1]`
   final double cropX;
@@ -167,9 +168,10 @@ class PhotoEditParams {
     this.clarity = 0,
     this.gamma = 1.0,
     this.noiseReduction = 0,
-    this.borderStyle = PhotoBorderStyle.white,
-    this.borderColorArgb = 0xFFFFFFFF,
-    this.borderThicknessMm = 0.6,
+    this.borderStyle = PhotoBorderStyle.black,
+    this.borderColorArgb = 0xFF000000,
+    this.borderThicknessMm = 0.35,
+    this.backgroundColorArgb = 0xFFFFFFFF,
     this.cropX = 0.0,
     this.cropY = 0.0,
     this.cropW = 1.0,
@@ -192,6 +194,7 @@ class PhotoEditParams {
     PhotoBorderStyle? borderStyle,
     int? borderColorArgb,
     double? borderThicknessMm,
+    int? backgroundColorArgb,
     double? cropX,
     double? cropY,
     double? cropW,
@@ -213,6 +216,7 @@ class PhotoEditParams {
         borderStyle: borderStyle ?? this.borderStyle,
         borderColorArgb: borderColorArgb ?? this.borderColorArgb,
         borderThicknessMm: borderThicknessMm ?? this.borderThicknessMm,
+        backgroundColorArgb: backgroundColorArgb ?? this.backgroundColorArgb,
         cropX: cropX ?? this.cropX,
         cropY: cropY ?? this.cropY,
         cropW: cropW ?? this.cropW,
@@ -336,12 +340,13 @@ class PhotoSheetPlan {
 
 class _NormalizeReq {
   final String inputPath;
-  final String outPath;
+  final String outJpgPath;
+  final String outPngPath;
   final int maxDimension;
-  const _NormalizeReq(this.inputPath, this.outPath, this.maxDimension);
+  const _NormalizeReq(this.inputPath, this.outJpgPath, this.outPngPath, this.maxDimension);
 }
 
-({int width, int height}) _normalizeWorker(_NormalizeReq req) {
+({int width, int height, bool isPng}) _normalizeWorker(_NormalizeReq req) {
   final raw = File(req.inputPath).readAsBytesSync();
   final decoded = img.decodeImage(raw);
   if (decoded == null) throw StateError('Unable to decode image.');
@@ -352,8 +357,13 @@ class _NormalizeReq {
         ? img.copyResize(work, width: req.maxDimension, interpolation: img.Interpolation.linear)
         : img.copyResize(work, height: req.maxDimension, interpolation: img.Interpolation.linear);
   }
-  File(req.outPath).writeAsBytesSync(img.encodeJpg(work, quality: 95));
-  return (width: work.width, height: work.height);
+  final keepAlpha = work.hasAlpha && work.numChannels >= 4;
+  if (keepAlpha) {
+    File(req.outPngPath).writeAsBytesSync(img.encodePng(work));
+    return (width: work.width, height: work.height, isPng: true);
+  }
+  File(req.outJpgPath).writeAsBytesSync(img.encodeJpg(work, quality: 95));
+  return (width: work.width, height: work.height, isPng: false);
 }
 
 class _RenderPhotoRequest {
@@ -476,6 +486,25 @@ Uint8List _renderPhotoWorker(_RenderPhotoRequest req) {
     );
   }
 
+  // Composite transparent cutouts (e.g. from remove.bg) cleanly over selected background color.
+  if (work.hasAlpha && work.numChannels >= 4) {
+    final bgR = (p.backgroundColorArgb >> 16) & 0xFF;
+    final bgG = (p.backgroundColorArgb >> 8) & 0xFF;
+    final bgB = p.backgroundColorArgb & 0xFF;
+    final flat = img.Image(width: work.width, height: work.height, numChannels: 3);
+    for (int y = 0; y < work.height; y++) {
+      for (int x = 0; x < work.width; x++) {
+        final px = work.getPixel(x, y);
+        final a = (px.a / 255.0).clamp(0.0, 1.0);
+        final r = (px.r * a + bgR * (1.0 - a)).round().clamp(0, 255);
+        final g = (px.g * a + bgG * (1.0 - a)).round().clamp(0, 255);
+        final b = (px.b * a + bgB * (1.0 - a)).round().clamp(0, 255);
+        flat.setPixelRgb(x, y, r, g, b);
+      }
+    }
+    work = flat;
+  }
+
   return Uint8List.fromList(img.encodeJpg(work, quality: req.jpegQuality));
 }
 
@@ -523,17 +552,24 @@ class PhotoStudioService {
   final _uuid = const Uuid();
 
   /// Safely bakes EXIF orientation & caps oversized 48MP camera images to <= 1600px
-  /// so UI rendering and editing are fast and never crash from Out-Of-Memory.
-  Future<({File file, int width, int height})> normalizeForStudio(
+  /// while preserving PNG alpha transparency (e.g. remove.bg cutouts) so editing is fast and crash-free.
+  Future<({File file, int width, int height, bool hasAlpha})> normalizeForStudio(
     File input, {
     int maxDimension = 1600,
   }) async {
     final dir = await getTemporaryDirectory();
-    final outPath = p.join(dir.path, 'studio_norm_${_uuid.v4().substring(0, 8)}.jpg');
+    final stem = 'studio_norm_${_uuid.v4().substring(0, 8)}';
+    final outJpgPath = p.join(dir.path, '$stem.jpg');
+    final outPngPath = p.join(dir.path, '$stem.png');
     final dims = await Isolate.run(
-      () => _normalizeWorker(_NormalizeReq(input.path, outPath, maxDimension)),
+      () => _normalizeWorker(_NormalizeReq(input.path, outJpgPath, outPngPath, maxDimension)),
     );
-    return (file: File(outPath), width: dims.width, height: dims.height);
+    return (
+      file: File(dims.isPng ? outPngPath : outJpgPath),
+      width: dims.width,
+      height: dims.height,
+      hasAlpha: dims.isPng,
+    );
   }
 
   Future<PhotoEditParams> computeAutoEnhance(File imageFile, PhotoEditParams current) async {
@@ -730,7 +766,7 @@ class PhotoStudioService {
                       child: pw.Image(pdfImg, fit: pw.BoxFit.fill),
                     ),
                   ),
-                  if (showCutGuides)
+                  if (showCutGuides && params.borderStyle != PhotoBorderStyle.black)
                     pw.Positioned(
                       left: r.xMm * PdfPageFormat.mm,
                       top: r.yMm * PdfPageFormat.mm,

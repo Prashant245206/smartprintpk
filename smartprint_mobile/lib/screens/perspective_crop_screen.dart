@@ -20,6 +20,7 @@ class PerspectiveCropScreen extends StatefulWidget {
   final bool preferCardAspect;
   final bool lockRectangle;
   final double? forcedAspect;
+  final bool showPassportGuides;
   final DocumentQuad? initialQuad;
 
   const PerspectiveCropScreen({
@@ -29,6 +30,7 @@ class PerspectiveCropScreen extends StatefulWidget {
     this.preferCardAspect = false,
     this.lockRectangle = false,
     this.forcedAspect,
+    this.showPassportGuides = false,
     this.initialQuad,
   });
 
@@ -57,12 +59,16 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
   void initState() {
     super.initState();
     _workingFile = widget.imageFile;
-    _rectLock = widget.lockRectangle;
+    _rectLock = widget.lockRectangle || widget.forcedAspect != null;
     _activeAspect = widget.forcedAspect ?? (widget.preferCardAspect ? kIdCardAspect : null);
-    _loadUiImage();
+    _loadUiImage().then((_) {
+      if (mounted && widget.initialQuad == null && _activeAspect != null) {
+        _applyAspectToQuad(_activeAspect!);
+      }
+    });
     if (widget.initialQuad != null) {
       _quad = widget.initialQuad!;
-    } else {
+    } else if (!widget.showPassportGuides) {
       _runAutoDetect();
     }
   }
@@ -110,6 +116,57 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
         confidence: 0.0,
       );
 
+  void _applyAspectToQuad(double aspect) {
+    final imgObj = _decodedUiImage;
+    if (imgObj == null) return;
+    final iw = imgObj.width.toDouble();
+    final ih = imgObj.height.toDouble();
+    double curW = (_quad.tr.x - _quad.tl.x).abs().clamp(0.25, 0.92);
+    double pixW = curW * iw;
+    double pixH = pixW / aspect;
+    double normH = pixH / ih;
+    if (normH > 0.92) {
+      normH = 0.88;
+      pixH = normH * ih;
+      pixW = pixH * aspect;
+      curW = (pixW / iw).clamp(0.15, 0.94);
+    }
+    final cx = ((_quad.tl.x + _quad.tr.x) * 0.5).clamp(curW * 0.5 + 0.02, 0.98 - curW * 0.5);
+    final cy = widget.showPassportGuides
+        ? ((_quad.tl.y + _quad.bl.y) * 0.45).clamp(normH * 0.5 + 0.02, 0.98 - normH * 0.5)
+        : ((_quad.tl.y + _quad.bl.y) * 0.5).clamp(normH * 0.5 + 0.02, 0.98 - normH * 0.5);
+    final left = cx - curW * 0.5;
+    final top = cy - normH * 0.5;
+    setState(() {
+      _quad = DocumentQuad(
+        tl: NormPoint(left, top),
+        tr: NormPoint(left + curW, top),
+        br: NormPoint(left + curW, top + normH),
+        bl: NormPoint(left, top + normH),
+        confidence: 1.0,
+      );
+      _rectLock = true;
+    });
+  }
+
+  void _moveWholeQuad(double dxNorm, double dyNorm) {
+    final minX = _quad.tl.x;
+    final maxX = _quad.tr.x;
+    final minY = _quad.tl.y;
+    final maxY = _quad.bl.y;
+    final clampedDx = dxNorm.clamp(-minX, 1.0 - maxX).toDouble();
+    final clampedDy = dyNorm.clamp(-minY, 1.0 - maxY).toDouble();
+    setState(() {
+      _quad = DocumentQuad(
+        tl: NormPoint(_quad.tl.x + clampedDx, _quad.tl.y + clampedDy),
+        tr: NormPoint(_quad.tr.x + clampedDx, _quad.tr.y + clampedDy),
+        br: NormPoint(_quad.br.x + clampedDx, _quad.br.y + clampedDy),
+        bl: NormPoint(_quad.bl.x + clampedDx, _quad.bl.y + clampedDy),
+        confidence: 1.0,
+      );
+    });
+  }
+
   void _updateCorner(int index, NormPoint target) {
     final c = target.clamp01();
     if (!_rectLock) {
@@ -119,7 +176,56 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
       });
       return;
     }
-    // Keep axis-aligned upright rectangle when Rect Lock is ON
+
+    // Keep exact aspect ratio when both Rectangle Lock & Active Aspect are ON
+    if (_activeAspect != null && _decodedUiImage != null) {
+      final iw = _decodedUiImage!.width.toDouble();
+      final ih = _decodedUiImage!.height.toDouble();
+      final aspect = _activeAspect!;
+      final oppositeIdx = (index + 2) % 4;
+      final anchor = _quad.points[oppositeIdx];
+
+      double wNorm = (c.x - anchor.x).abs().clamp(0.12, 0.98);
+      double hNorm = (wNorm * iw / aspect) / ih;
+      if (hNorm < 0.12) {
+        hNorm = 0.12;
+        wNorm = (hNorm * ih * aspect) / iw;
+      }
+
+      final signX = index == 0 || index == 3 ? -1.0 : 1.0;
+      final signY = index == 0 || index == 1 ? -1.0 : 1.0;
+      final maxWAvail = signX < 0 ? anchor.x : (1.0 - anchor.x);
+      final maxHAvail = signY < 0 ? anchor.y : (1.0 - anchor.y);
+      if (wNorm > maxWAvail) {
+        wNorm = maxWAvail.clamp(0.10, 1.0);
+        hNorm = (wNorm * iw / aspect) / ih;
+      }
+      if (hNorm > maxHAvail) {
+        hNorm = maxHAvail.clamp(0.10, 1.0);
+        wNorm = (hNorm * ih * aspect) / iw;
+      }
+
+      final nx = (anchor.x + signX * wNorm).clamp(0.0, 1.0);
+      final ny = (anchor.y + signY * hNorm).clamp(0.0, 1.0);
+      final left = nx < anchor.x ? nx : anchor.x;
+      final right = nx > anchor.x ? nx : anchor.x;
+      final top = ny < anchor.y ? ny : anchor.y;
+      final bottom = ny > anchor.y ? ny : anchor.y;
+
+      setState(() {
+        _quad = DocumentQuad(
+          tl: NormPoint(left, top),
+          tr: NormPoint(right, top),
+          br: NormPoint(right, bottom),
+          bl: NormPoint(left, bottom),
+          confidence: 1.0,
+        );
+        _loupeFocus = NormPoint(nx, ny);
+      });
+      return;
+    }
+
+    // Keep axis-aligned upright rectangle when Rect Lock is ON (free aspect)
     var tl = _quad.tl;
     var tr = _quad.tr;
     var br = _quad.br;
@@ -327,6 +433,8 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
                                   _activeEdge = null;
                                   _loupeFocus = null;
                                 }),
+                                onBoxDragUpdate: _rectLock ? _moveWholeQuad : null,
+                                showPassportGuides: widget.showPassportGuides,
                               );
                             },
                           ),
@@ -370,13 +478,25 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
                       scrollDirection: Axis.horizontal,
                       child: Row(
                         children: [
-                          _ratioChip('Free', null),
-                          const SizedBox(width: 6),
-                          _ratioChip('6.7×2.23 Strip', kEAadhaarStripAspect),
-                          const SizedBox(width: 6),
-                          _ratioChip('ID Card', kIdCardAspect),
-                          const SizedBox(width: 6),
-                          _ratioChip('A4', 210.0 / 297.0),
+                          if (widget.showPassportGuides) ...[
+                            _ratioChip('1.2×1.5 in', 1.2 / 1.5),
+                            const SizedBox(width: 6),
+                            _ratioChip('35×45 mm', 35.0 / 45.0),
+                            const SizedBox(width: 6),
+                            _ratioChip('2×2 in', 1.0),
+                            const SizedBox(width: 6),
+                            _ratioChip('Free', null),
+                          ] else ...[
+                            _ratioChip('Free', null),
+                            const SizedBox(width: 6),
+                            _ratioChip('6.7×2.23 Strip', kEAadhaarStripAspect),
+                            const SizedBox(width: 6),
+                            _ratioChip('ID Card', kIdCardAspect),
+                            const SizedBox(width: 6),
+                            _ratioChip('1.2×1.5 Photo', 1.2 / 1.5),
+                            const SizedBox(width: 6),
+                            _ratioChip('A4', 210.0 / 297.0),
+                          ],
                         ],
                       ),
                     ),
@@ -469,6 +589,8 @@ class _InteractiveQuadCanvas extends StatelessWidget {
   final ValueChanged<int> onEdgeDragStart;
   final void Function(int edgeIdx, double dxNorm, double dyNorm) onEdgeDragUpdate;
   final VoidCallback onEdgeDragEnd;
+  final void Function(double dxNorm, double dyNorm)? onBoxDragUpdate;
+  final bool showPassportGuides;
 
   const _InteractiveQuadCanvas({
     required this.imageFile,
@@ -484,6 +606,8 @@ class _InteractiveQuadCanvas extends StatelessWidget {
     required this.onEdgeDragStart,
     required this.onEdgeDragUpdate,
     required this.onEdgeDragEnd,
+    this.onBoxDragUpdate,
+    this.showPassportGuides = false,
   });
 
   @override
@@ -507,7 +631,17 @@ class _InteractiveQuadCanvas extends StatelessWidget {
         clipBehavior: Clip.none,
         children: [
           Positioned.fill(child: Image.file(imageFile, fit: BoxFit.fill)),
-          Positioned.fill(child: CustomPaint(painter: _QuadOverlayPainter(pts))),
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onPanUpdate: onBoxDragUpdate != null
+                  ? (d) => onBoxDragUpdate!(d.delta.dx / renderW, d.delta.dy / renderH)
+                  : null,
+              child: CustomPaint(
+                painter: _QuadOverlayPainter(pts, showPassportGuides: showPassportGuides),
+              ),
+            ),
+          ),
 
           // 4 Edge Midpoint Bars (top=0, right=1, bottom=2, left=3)
           ...List.generate(4, (e) {
@@ -591,7 +725,8 @@ class _InteractiveQuadCanvas extends StatelessWidget {
 
 class _QuadOverlayPainter extends CustomPainter {
   final List<Offset> pts;
-  _QuadOverlayPainter(this.pts);
+  final bool showPassportGuides;
+  _QuadOverlayPainter(this.pts, {this.showPassportGuides = false});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -614,6 +749,35 @@ class _QuadOverlayPainter extends CustomPainter {
     for (final t in [1 / 3, 2 / 3]) {
       canvas.drawLine(Offset.lerp(pts[0], pts[3], t)!, Offset.lerp(pts[1], pts[2], t)!, guidePaint);
       canvas.drawLine(Offset.lerp(pts[0], pts[1], t)!, Offset.lerp(pts[3], pts[2], t)!, guidePaint);
+    }
+
+    if (showPassportGuides) {
+      final left = pts[0].dx;
+      final top = pts[0].dy;
+      final w = (pts[1].dx - pts[0].dx).abs();
+      final h = (pts[3].dy - pts[0].dy).abs();
+      if (w > 24 && h > 24) {
+        final oval = Rect.fromCenter(
+          center: Offset(left + w * 0.5, top + h * 0.42),
+          width: w * 0.56,
+          height: h * 0.52,
+        );
+        canvas.drawOval(
+          oval,
+          Paint()
+            ..color = Colors.white.withOpacity(0.72)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.3,
+        );
+        final eyeY = top + h * 0.38;
+        canvas.drawLine(
+          Offset(left, eyeY),
+          Offset(left + w, eyeY),
+          Paint()
+            ..color = AppTheme.primaryLight.withOpacity(0.75)
+            ..strokeWidth = 1.2,
+        );
+      }
     }
 
     canvas.drawPath(
