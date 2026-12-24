@@ -96,7 +96,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
     if (result.type == ResultType.done) {
       setState(() {
         _statusMessage =
-            'Installer opened. Tap "Install / Update" to finish (enable "Allow from this source" if asked once).';
+            'Installer opened. Tap "Update / Install". If Android shows "App not installed" due to a signing change, uninstall the old app once and retry.';
       });
     } else {
       setState(() {
@@ -219,6 +219,25 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                     fontSize: 12.5,
                     color: AppTheme.danger,
                     fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+              if (!Platform.isAndroid ? false : (_downloadedApk != null || _error != null)) ...[
+                const SizedBox(height: 6),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: () async {
+                      final url = widget.update.apkDownloadUrl ?? widget.update.releaseUrl;
+                      await Clipboard.setData(ClipboardData(text: url));
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('APK download link copied.')),
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.link_rounded, size: 16),
+                    label: const Text('Copy Direct APK Link', style: TextStyle(fontSize: 12)),
                   ),
                 ),
               ],

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 APP_NAME = "smartprintpk"
-APP_VERSION = "2.0.0"
+APP_VERSION = "3.4.0"
 API_VERSION = "2.0"
 LEGACY_APP_NAME = "SmartPrintReceiver"
 DEFAULT_PORT = 8765
@@ -87,6 +87,8 @@ class ReceiverConfig:
     selected_printer: Optional[str] = None
     max_upload_mb: int = 50
     auto_start_server: bool = True
+    auto_start_with_windows: bool = True
+    auto_check_updates: bool = True
     enable_mdns: bool = True
     mdns_hostname: str = "smartprintpk"
     remote_url: Optional[str] = None  # Custom permanent HTTPS/Tailscale Funnel/relay URL
@@ -153,6 +155,19 @@ class ConfigStore:
     def set_selected_printer(self, name: Optional[str]) -> None:
         with self._lock:
             self.config.selected_printer = name
+            self._write(self.config)
+
+    def set_system_settings(
+        self,
+        *,
+        auto_start_with_windows: Optional[bool] = None,
+        auto_check_updates: Optional[bool] = None,
+    ) -> None:
+        with self._lock:
+            if auto_start_with_windows is not None:
+                self.config.auto_start_with_windows = bool(auto_start_with_windows)
+            if auto_check_updates is not None:
+                self.config.auto_check_updates = bool(auto_check_updates)
             self._write(self.config)
 
     def set_remote_settings(

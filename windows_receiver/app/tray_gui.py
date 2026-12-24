@@ -40,6 +40,13 @@ from .remote_tunnel import (
     set_startup_enabled,
 )
 from .server import ServerController
+from .updater import (
+    WindowsUpdateInfo,
+    can_self_replace,
+    check_for_windows_update,
+    download_windows_update,
+    launch_self_update_installer,
+)
 
 logger = logging.getLogger("smartprintpk.gui")
 
@@ -156,9 +163,10 @@ def _hover_btn(parent, text, command, bg=BTN_DARK, hover_bg=BTN_DARK_HOVER, fg=T
 class MinimalTrayApp:
     """Runs crisp HiDPI tkinter mainloop on main thread and pystray icon in background."""
 
-    def __init__(self, controller: ServerController) -> None:
+    def __init__(self, controller: ServerController, *, start_minimized: bool = False) -> None:
         self.controller = controller
         self.runtime = controller.runtime
+        self._start_minimized = start_minimized
         self._ui_queue: "queue.Queue[str]" = queue.Queue()
         self._quitting = False
         self._tray_icon: Optional[pystray.Icon] = None
@@ -169,6 +177,13 @@ class MinimalTrayApp:
         self._firewall_ok: Optional[bool] = None
         self._firewall_text = "Firewall: Checking..."
         self._current_qr_link = ""
+        self._available_update: Optional[WindowsUpdateInfo] = None
+        self._checking_updates = False
+        self._updating = False
+
+        # Ensure background startup stays registered when enabled in config
+        if self.runtime.config_store.config.auto_start_with_windows:
+            set_startup_enabled(True)
 
         self.root = tk.Tk()
         self.root.title(f"{APP_NAME} — Print Server")
@@ -211,8 +226,12 @@ class MinimalTrayApp:
         self._start_tray()
         self._check_firewall_async()
         self._refresh_ui()
+        if start_minimized:
+            self.root.withdraw()
         self.root.after(250, self._poll_ui_queue)
         self.root.after(4500, self._periodic_refresh)
+        if self.runtime.config_store.config.auto_check_updates:
+            self.root.after(5000, lambda: self._check_updates_async(manual=False))
 
     def _px(self, logical: float) -> int:
         return max(1, int(round(logical * self._scale)))
@@ -508,10 +527,12 @@ class MinimalTrayApp:
         )
         self.fw_btn.pack(side="left", padx=(self._px(8), 0))
 
-        self.startup_var = tk.BooleanVar(value=is_startup_enabled())
+        self.startup_var = tk.BooleanVar(
+            value=bool(self.runtime.config_store.config.auto_start_with_windows or is_startup_enabled())
+        )
         tk.Checkbutton(
             rr2,
-            text="Start with Windows",
+            text="Auto-start in background",
             variable=self.startup_var,
             command=self._on_toggle_startup,
             bg=CARD,
@@ -622,6 +643,16 @@ class MinimalTrayApp:
             pady=self._px(3),
         ).pack(side="right")
 
+        self.update_btn = _hover_btn(
+            foot,
+            text="Check Update",
+            command=self._on_update_button,
+            font=self._font("Segoe UI", 8, "bold"),
+            padx=self._px(12),
+            pady=self._px(3),
+        )
+        self.update_btn.pack(side="right", padx=(0, self._px(8)))
+
     def _build_qr_target(self, routes: dict) -> tuple[str, str]:
         mode = (self.runtime.config_store.config.qr_mode or "auto").lower()
         pin = self.runtime.config_store.config.pin
@@ -654,6 +685,7 @@ class MinimalTrayApp:
             pystray.MenuItem("Open Web Print Page", lambda: self._ui_queue.put("open_web")),
             pystray.MenuItem("Toggle Server ON/OFF", lambda: self._ui_queue.put("toggle")),
             pystray.MenuItem("Regenerate PIN", lambda: self._ui_queue.put("new_pin")),
+            pystray.MenuItem("Check for Updates", lambda: self._ui_queue.put("check_update")),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(f"Quit {APP_NAME}", lambda: self._ui_queue.put("quit")),
         )
@@ -718,6 +750,8 @@ class MinimalTrayApp:
                 self._on_toggle_server()
             elif action == "new_pin":
                 self._on_new_pin()
+            elif action == "check_update":
+                self._check_updates_async(manual=True)
             elif action == "quit":
                 self.quit_app()
                 return
@@ -902,12 +936,144 @@ class MinimalTrayApp:
             self.root.after(3500, self._check_firewall_async)
 
     def _on_toggle_startup(self) -> None:
-        ok = set_startup_enabled(bool(self.startup_var.get()))
+        desired = bool(self.startup_var.get())
+        self.runtime.config_store.set_system_settings(auto_start_with_windows=desired)
+        ok = set_startup_enabled(desired)
         if not ok:
             self.startup_var.set(is_startup_enabled())
         else:
-            state = "enabled" if self.startup_var.get() else "disabled"
+            state = "enabled (background tray)" if desired else "disabled"
             self.job_lbl.config(text=f"Launch at Windows startup {state}.")
+
+    def _on_update_button(self) -> None:
+        if self._updating:
+            return
+        if self._available_update is not None:
+            self._prompt_install_update(self._available_update)
+        else:
+            self._check_updates_async(manual=True)
+
+    def _check_updates_async(self, *, manual: bool) -> None:
+        if self._checking_updates or self._updating:
+            return
+        self._checking_updates = True
+        if manual:
+            self.job_lbl.config(text="Checking GitHub Releases for updates...")
+
+        def _worker():
+            info = check_for_windows_update()
+            self._checking_updates = False
+            if self._quitting:
+                return
+            self.root.after(0, lambda: self._handle_update_result(info, manual=manual))
+
+        threading.Thread(target=_worker, name="smartprintpk-update-check", daemon=True).start()
+
+    def _handle_update_result(self, info: Optional[WindowsUpdateInfo], *, manual: bool) -> None:
+        if self._quitting:
+            return
+        if info is None:
+            if manual:
+                self.job_lbl.config(text=f"smartprintpk v{APP_VERSION} is up to date.")
+                messagebox.showinfo(
+                    "Up to Date",
+                    f"smartprintpk v{APP_VERSION} is already the latest official release.",
+                    parent=self.root,
+                )
+            return
+
+        self._available_update = info
+        self.update_btn.config(
+            text=f"Update v{info.version}",
+            bg=OK,
+            activebackground="#059669",
+            fg="white",
+        )
+        self.job_lbl.config(text=f"Release v{info.version} available — click 'Update v{info.version}' to install.")
+        if self._tray_icon is not None and not manual:
+            try:
+                self._tray_icon.notify(
+                    f"smartprintpk v{info.version} is available. Open the window to update.",
+                    "smartprintpk Update Ready",
+                )
+            except Exception:
+                pass
+        if manual or self.root.state() != "withdrawn":
+            self._prompt_install_update(info)
+
+    def _prompt_install_update(self, info: WindowsUpdateInfo) -> None:
+        size_line = f"Size: {info.size_label}\n" if info.size_label else ""
+        if not info.exe_download_url:
+            if messagebox.askyesno(
+                "Update Available",
+                f"smartprintpk v{info.version} is available (installed: v{APP_VERSION}).\n\n"
+                "Open the release page in your browser?",
+                parent=self.root,
+            ):
+                webbrowser.open(info.release_url)
+            return
+
+        if not can_self_replace():
+            if messagebox.askyesno(
+                "Update Available",
+                f"smartprintpk v{info.version} is ready ({info.size_label or 'EXE'}).\n"
+                "Running from Python source — open download page to grab smartprintpk.exe?",
+                parent=self.root,
+            ):
+                webbrowser.open(info.exe_download_url)
+            return
+
+        notes = (info.notes[:280] + "...") if len(info.notes) > 280 else info.notes
+        notes_block = f"\n\nRelease notes:\n{notes}" if notes else ""
+        if not messagebox.askyesno(
+            "Install smartprintpk Update",
+            f"A new official release is ready: v{info.version} (current: v{APP_VERSION}).\n"
+            f"{size_line}Download and restart automatically now?{notes_block}",
+            parent=self.root,
+        ):
+            return
+
+        self._updating = True
+        self.update_btn.config(state="disabled", text="Updating...")
+        self.job_lbl.config(text=f"Downloading smartprintpk v{info.version}...")
+
+        def _dl_worker():
+            try:
+                def _on_prog(pct, received, total):
+                    if self._quitting:
+                        return
+                    if pct is not None:
+                        msg = f"Downloading update v{info.version}: {int(pct * 100)}%"
+                    else:
+                        msg = f"Downloading update v{info.version}: {received / (1024 * 1024):.1f} MB"
+                    self.root.after(0, lambda m=msg: self.job_lbl.config(text=m) if not self._quitting else None)
+
+                exe_path = download_windows_update(info, on_progress=_on_prog)
+                self.root.after(0, lambda p=exe_path: self._apply_downloaded_update(p))
+            except Exception as exc:
+                self.root.after(0, lambda e=exc: self._on_update_failed(str(e)))
+
+        threading.Thread(target=_dl_worker, name="smartprintpk-update-dl", daemon=True).start()
+
+    def _apply_downloaded_update(self, exe_path: Path) -> None:
+        if self._quitting:
+            return
+        self.job_lbl.config(text="Applying update and restarting smartprintpk...")
+        try:
+            launch_self_update_installer(exe_path, restart_background=self._start_minimized)
+            self.quit_app()
+        except Exception as exc:
+            self._on_update_failed(str(exc))
+
+    def _on_update_failed(self, err: str) -> None:
+        self._updating = False
+        self.update_btn.config(state="normal")
+        if self._available_update:
+            self.update_btn.config(text=f"Update v{self._available_update.version}")
+        else:
+            self.update_btn.config(text="Check Update")
+        self.job_lbl.config(text=f"Update failed: {err[:70]}")
+        messagebox.showerror("Update Failed", f"Could not install update:\n{err}", parent=self.root)
 
     def _on_open_web_ui(self) -> None:
         port = self.runtime.config_store.config.port

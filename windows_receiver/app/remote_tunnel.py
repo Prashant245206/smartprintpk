@@ -282,13 +282,14 @@ class RemoteTunnelManager:
 
 # ---- Windows Startup (per-user HKCU Run key — zero admin required) ----
 
-def get_startup_command() -> str:
+def get_startup_command(background: bool = True) -> str:
+    flag = " --background" if background else ""
     if getattr(sys, "frozen", False):
-        return f'"{sys.executable}"'
+        return f'"{sys.executable}"{flag}'
     entry = Path(__file__).resolve().parent.parent / "run_receiver.py"
     pythonw = Path(sys.executable).with_name("pythonw.exe")
     exe = pythonw if pythonw.exists() else Path(sys.executable)
-    return f'"{exe}" "{entry}"'
+    return f'"{exe}" "{entry}"{flag}'
 
 
 def is_startup_enabled() -> bool:

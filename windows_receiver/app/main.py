@@ -55,6 +55,7 @@ def main() -> int:
     _enable_dpi_awareness()
     parser = argparse.ArgumentParser(description=f"{APP_NAME} - Lightweight Windows Print Server")
     parser.add_argument("--headless", action="store_true", help="Run server without GUI/tray icon")
+    parser.add_argument("--background", action="store_true", help="Start minimized silently in Windows system tray")
     parser.add_argument("--port", type=int, default=None, help="Override HTTP listen port (default 8765)")
     parser.add_argument("--no-mdns", action="store_true", help="Disable mDNS advertisement (UDP discovery stays ON)")
     parser.add_argument("--print-pin", action="store_true", help="Print active pairing PIN to stdout (headless mode)")
@@ -63,7 +64,16 @@ def main() -> int:
     _configure_logging()
     mutex = _acquire_single_instance_mutex()
     if mutex is None:
-        logging.warning("SmartPrintReceiver is already running.")
+        logging.info("smartprintpk is already running; focusing existing window.")
+        if sys.platform == "win32" and not args.headless and not args.background:
+            try:
+                user32 = ctypes.windll.user32
+                hwnd = user32.FindWindowW(None, f"{APP_NAME} — Print Server")
+                if hwnd:
+                    user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                    user32.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
         return 0
 
     store = ConfigStore()
@@ -96,7 +106,7 @@ def main() -> int:
 
     from .tray_gui import MinimalTrayApp
 
-    gui = MinimalTrayApp(controller)
+    gui = MinimalTrayApp(controller, start_minimized=args.background)
     gui.run()
     return 0
 

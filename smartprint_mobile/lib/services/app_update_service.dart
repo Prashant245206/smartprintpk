@@ -10,8 +10,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// Central version descriptor — keep synced with pubspec.yaml & android/app/build.gradle.
 class AppVersion {
-  static const String version = '3.3.2';
-  static const int buildNumber = 11;
+  static const String version = '3.4.0';
+  static const int buildNumber = 12;
   static const String display = '$version+$buildNumber';
 }
 
@@ -267,6 +267,22 @@ class AppUpdateService {
       await sink.flush();
       await sink.close();
       sink = null;
+
+      // Verify APK file integrity (ZIP/APK header PK\x03\x04 and minimum size)
+      final size = await partFile.length();
+      if (size < 10 * 1024 * 1024) {
+        throw Exception('Downloaded APK is incomplete (${(size / (1024 * 1024)).toStringAsFixed(1)} MB).');
+      }
+      final raf = await partFile.open();
+      final header = await raf.read(4);
+      await raf.close();
+      if (header.length < 4 ||
+          header[0] != 0x50 ||
+          header[1] != 0x4B ||
+          header[2] != 0x03 ||
+          header[3] != 0x04) {
+        throw Exception('Downloaded file is not a valid APK package.');
+      }
 
       final finalFile = File(targetPath);
       if (await finalFile.exists()) {
