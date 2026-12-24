@@ -282,8 +282,10 @@ class RemoteTunnelManager:
 
 # ---- Windows Startup (per-user HKCU Run key — zero admin required) ----
 
-def get_startup_command(background: bool = True) -> str:
+def get_startup_command(background: bool = True, exe_override: Optional[Path] = None) -> str:
     flag = " --background" if background else ""
+    if exe_override is not None:
+        return f'"{exe_override}"{flag}'
     if getattr(sys, "frozen", False):
         return f'"{sys.executable}"{flag}'
     entry = Path(__file__).resolve().parent.parent / "run_receiver.py"
@@ -305,7 +307,7 @@ def is_startup_enabled() -> bool:
         return False
 
 
-def set_startup_enabled(enabled: bool) -> bool:
+def set_startup_enabled(enabled: bool, exe_override: Optional[Path] = None) -> bool:
     if os.name != "nt":
         return False
     try:
@@ -313,7 +315,13 @@ def set_startup_enabled(enabled: bool) -> bool:
 
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
             if enabled:
-                winreg.SetValueEx(key, _RUN_VALUE_NAME, 0, winreg.REG_SZ, get_startup_command())
+                winreg.SetValueEx(
+                    key,
+                    _RUN_VALUE_NAME,
+                    0,
+                    winreg.REG_SZ,
+                    get_startup_command(background=True, exe_override=exe_override),
+                )
             else:
                 try:
                     winreg.DeleteValue(key, _RUN_VALUE_NAME)

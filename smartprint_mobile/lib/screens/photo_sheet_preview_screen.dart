@@ -9,6 +9,7 @@ import 'package:share_plus/share_plus.dart';
 import '../providers/app_state.dart';
 import '../services/photo_studio_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/printer_picker_sheet.dart';
 import 'print_settings_screen.dart';
 
 /// Live zoomable print sheet preview showing exact physical photo dimensions,
@@ -165,6 +166,11 @@ class _PhotoSheetPreviewScreenState extends State<PhotoSheetPreviewScreen> {
       appBar: AppBar(
         title: const Text('Sheet Preview'),
         actions: [
+          IconButton(
+            tooltip: 'Switch Printer',
+            icon: const Icon(Icons.print_outlined),
+            onPressed: () => showPrinterPickerSheet(context, state),
+          ),
           IconButton(
             tooltip: 'Share PDF',
             icon: const Icon(Icons.share_outlined),

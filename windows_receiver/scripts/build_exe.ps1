@@ -21,6 +21,7 @@ try {
         "--clean",
         $Mode,
         "--windowed",
+        "--noupx",
         "--name", "smartprintpk",
         "--icon", $IconPath,
         "--add-data", "$AssetsDir;assets",

@@ -118,7 +118,7 @@ class AppState extends ChangeNotifier {
 
   void _startPolling() {
     _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+    _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) {
       if (activeReceiver == null) return;
       final hasActive = serverJobs.any((j) => j.isActive) ||
           printHistory.any((j) => j.isQueuedOffline);
@@ -314,7 +314,15 @@ class AppState extends ChangeNotifier {
       unawaited(storage.saveReceivers(savedReceivers));
 
       if (rec.isPaired) {
-        final (selName, list) = await api.getPrinters(rec);
+        final results = await Future.wait([
+          api.getPrinters(rec),
+          api.getJobs(rec),
+        ]);
+        final printerRes = results[0] as (String?, List<PrinterInfo>);
+        final selName = printerRes.$1;
+        final list = printerRes.$2;
+        final jobs = results[1] as List<PrintJob>;
+
         printers = list;
         selectedPrinter = list.cast<PrinterInfo?>().firstWhere(
               (pr) => pr?.name == selName,
@@ -327,7 +335,6 @@ class AppState extends ChangeNotifier {
           );
         }
 
-        final jobs = await api.getJobs(rec);
         serverJobs = jobs;
         _mergeJobsIntoHistory(jobs);
 
@@ -596,13 +603,41 @@ class AppState extends ChangeNotifier {
         nameToSend = '${p.basenameWithoutExtension(doc.name)}.pdf';
       }
 
-      final job = await api.submitPrintJob(
-        device: rec,
-        file: fileToSend,
-        displayFilename: nameToSend,
-        settings: settings,
-        printerName: selectedPrinter?.name,
-      );
+      var targetDevice = rec;
+      if (!serverOnline) {
+        final freshUrl = await api.resolveBestBaseUrl(rec);
+        if (freshUrl != null && freshUrl != rec.activeBaseUrl) {
+          targetDevice = rec.copyWith(activeBaseUrl: freshUrl);
+          activeReceiver = targetDevice;
+          serverOnline = true;
+        }
+      }
+
+      PrintJob job;
+      try {
+        job = await api.submitPrintJob(
+          device: targetDevice,
+          file: fileToSend,
+          displayFilename: nameToSend,
+          settings: settings,
+          printerName: selectedPrinter?.name,
+        );
+      } catch (firstErr) {
+        if (firstErr is ApiException) rethrow;
+        // Route may have switched (e.g. Wi-Fi <-> Hotspot <-> Remote); fail over once immediately
+        final freshUrl = await api.resolveBestBaseUrl(targetDevice);
+        if (freshUrl == null || freshUrl == targetDevice.baseUrl) rethrow;
+        targetDevice = targetDevice.copyWith(activeBaseUrl: freshUrl);
+        activeReceiver = targetDevice;
+        serverOnline = true;
+        job = await api.submitPrintJob(
+          device: targetDevice,
+          file: fileToSend,
+          displayFilename: nameToSend,
+          settings: settings,
+          printerName: selectedPrinter?.name,
+        );
+      }
 
       final enriched = job.copyWith(
         cachedLocalPath: fileToSend.path,

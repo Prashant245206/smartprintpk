@@ -32,7 +32,8 @@ import pystray
 import qrcode
 
 from .config import API_VERSION, APP_NAME, APP_VERSION
-from .printer_service import list_printers, open_printer_preferences
+from .installer import ensure_permanent_install
+from .printer_service import list_printers, open_printer_preferences, warm_printer_caches_async
 from .remote_tunnel import (
     check_firewall_rules,
     is_startup_enabled,
@@ -163,12 +164,19 @@ def _hover_btn(parent, text, command, bg=BTN_DARK, hover_bg=BTN_DARK_HOVER, fg=T
 class MinimalTrayApp:
     """Runs crisp HiDPI tkinter mainloop on main thread and pystray icon in background."""
 
-    def __init__(self, controller: ServerController, *, start_minimized: bool = False) -> None:
+    def __init__(
+        self,
+        controller: ServerController,
+        *,
+        start_minimized: bool = False,
+        skip_install: bool = False,
+    ) -> None:
         self.controller = controller
         self.runtime = controller.runtime
         self._start_minimized = start_minimized
         self._ui_queue: "queue.Queue[str]" = queue.Queue()
         self._quitting = False
+        self._ui_built = False
         self._tray_icon: Optional[pystray.Icon] = None
         self._printer_names: List[str] = []
         self._last_qr_payload: str = ""
@@ -181,14 +189,26 @@ class MinimalTrayApp:
         self._checking_updates = False
         self._updating = False
 
-        # Ensure background startup stays registered when enabled in config
-        if self.runtime.config_store.config.auto_start_with_windows:
-            set_startup_enabled(True)
+        # Start print server & warm printer capability cache immediately before GUI work
+        self.runtime.on_state_change = self.request_refresh
+        if self.runtime.config_store.config.auto_start_server:
+            self.controller.start()
+        warm_printer_caches_async()
+
+        if not skip_install:
+            enable_start = bool(self.runtime.config_store.config.auto_start_with_windows)
+            threading.Thread(
+                target=lambda: ensure_permanent_install(enable_startup=enable_start),
+                name="smartprintpk-install",
+                daemon=True,
+            ).start()
 
         self.root = tk.Tk()
         self.root.title(f"{APP_NAME} — Print Server")
         self.root.configure(bg=BG)
         self.root.protocol("WM_DELETE_WINDOW", self.hide_window)
+        if start_minimized:
+            self.root.withdraw()
 
         self._scale = _get_dpi_scale(self.root)
         # Keep Tk logical pt-to-pixel mapping aligned with real monitor DPI
@@ -217,21 +237,49 @@ class MinimalTrayApp:
             except Exception:
                 pass
 
-        self._build_ui()
-        self.runtime.on_state_change = self.request_refresh
-
-        if self.runtime.config_store.config.auto_start_server:
-            self.controller.start()
-
         self._start_tray()
         self._check_firewall_async()
-        self._refresh_ui()
-        if start_minimized:
-            self.root.withdraw()
+
+        if not start_minimized:
+            self._ensure_ui_built()
+            self._refresh_ui()
+        else:
+            self._refresh_tray_only()
+
         self.root.after(250, self._poll_ui_queue)
         self.root.after(4500, self._periodic_refresh)
         if self.runtime.config_store.config.auto_check_updates:
             self.root.after(5000, lambda: self._check_updates_async(manual=False))
+
+    def _ensure_ui_built(self) -> None:
+        if self._ui_built:
+            return
+        self._build_ui()
+        self._ui_built = True
+        if self._available_update is not None:
+            self.update_btn.config(
+                text=f"Update v{self._available_update.version}",
+                bg=OK,
+                activebackground="#059669",
+                fg="white",
+            )
+
+    def _refresh_tray_only(self) -> None:
+        if self._tray_icon is None:
+            return
+        running = self.controller.is_running
+        selected = self.runtime.current_printer()
+        connected = bool(selected and selected.is_connected)
+        routes = self.runtime.connection_routes()
+        cfg = self.runtime.config_store.config
+        primary_ip = routes["local_ips"][0] if routes["local_ips"] else "127.0.0.1"
+        try:
+            self._tray_icon.icon = _build_badge_icon(running, connected)
+            self._tray_icon.title = (
+                f"{APP_NAME}: {'ON' if running else 'OFF'} | {primary_ip}:{cfg.port} | PIN {cfg.pin}"
+            )
+        except Exception:
+            pass
 
     def _px(self, logical: float) -> int:
         return max(1, int(round(logical * self._scale)))
@@ -768,6 +816,9 @@ class MinimalTrayApp:
         self.root.after(4500, self._periodic_refresh)
 
     def _refresh_ui(self) -> None:
+        if not self._ui_built:
+            self._refresh_tray_only()
+            return
         running = self.controller.is_running
         if running:
             self.server_pill.config(text="●  SERVER ON", fg=OK, bg=OK_BG)
@@ -958,6 +1009,7 @@ class MinimalTrayApp:
             return
         self._checking_updates = True
         if manual:
+            self._ensure_ui_built()
             self.job_lbl.config(text="Checking GitHub Releases for updates...")
 
         def _worker():
@@ -973,7 +1025,7 @@ class MinimalTrayApp:
         if self._quitting:
             return
         if info is None:
-            if manual:
+            if manual and self._ui_built:
                 self.job_lbl.config(text=f"smartprintpk v{APP_VERSION} is up to date.")
                 messagebox.showinfo(
                     "Up to Date",
@@ -983,13 +1035,14 @@ class MinimalTrayApp:
             return
 
         self._available_update = info
-        self.update_btn.config(
-            text=f"Update v{info.version}",
-            bg=OK,
-            activebackground="#059669",
-            fg="white",
-        )
-        self.job_lbl.config(text=f"Release v{info.version} available — click 'Update v{info.version}' to install.")
+        if self._ui_built:
+            self.update_btn.config(
+                text=f"Update v{info.version}",
+                bg=OK,
+                activebackground="#059669",
+                fg="white",
+            )
+            self.job_lbl.config(text=f"Release v{info.version} available — click 'Update v{info.version}' to install.")
         if self._tray_icon is not None and not manual:
             try:
                 self._tray_icon.notify(
@@ -998,7 +1051,8 @@ class MinimalTrayApp:
                 )
             except Exception:
                 pass
-        if manual or self.root.state() != "withdrawn":
+        if manual or (self._ui_built and self.root.state() != "withdrawn"):
+            self._ensure_ui_built()
             self._prompt_install_update(info)
 
     def _prompt_install_update(self, info: WindowsUpdateInfo) -> None:
@@ -1091,6 +1145,7 @@ class MinimalTrayApp:
         self.job_lbl.config(text=f"Copied {label}: {text[:52]}")
 
     def show_window(self) -> None:
+        self._ensure_ui_built()
         self.root.deiconify()
         self.root.lift()
         self.root.focus_force()

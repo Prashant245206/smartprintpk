@@ -18,6 +18,7 @@ import '../services/cv_engine.dart';
 import '../services/photo_studio_service.dart';
 import '../services/scanner_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/printer_picker_sheet.dart';
 import 'perspective_crop_screen.dart';
 import 'print_settings_screen.dart';
 
@@ -288,7 +289,113 @@ class _EAadhaarScreenState extends State<EAadhaarScreen> {
     }
   }
 
-  Future<void> _buildAndPrint() async {
+  Future<File> _generateEAadhaarPdf() async {
+    pw.BoxDecoration? boxDeco;
+    if (_borderMode != 'none') {
+      boxDeco = pw.BoxDecoration(
+        border: pw.Border.all(
+          color: _borderMode == 'black' ? PdfColors.black : PdfColors.grey600,
+          width: _borderThicknessPt,
+        ),
+      );
+    }
+
+    final doc = pw.Document();
+    if (_combinedStripMode) {
+      final stripBytes = await _stripFile!.readAsBytes();
+      final stripImg = pw.MemoryImage(stripBytes);
+      const stripW = kEAadhaarStripWidthMm * PdfPageFormat.mm; // exact 6.7 in
+      const stripH = kEAadhaarStripHeightMm * PdfPageFormat.mm; // exact 2.23 in
+
+      doc.addPage(
+        pw.Page(
+          pageFormat: PdfPageFormat.a4,
+          margin: const pw.EdgeInsets.all(10 * PdfPageFormat.mm),
+          build: (_) => pw.Align(
+            alignment: pw.Alignment.topCenter,
+            child: pw.Padding(
+              padding: const pw.EdgeInsets.only(top: 10),
+              child: pw.Column(
+                mainAxisSize: pw.MainAxisSize.min,
+                children: List.generate(
+                  _stripCopiesOnPage,
+                  (i) => pw.Padding(
+                    padding: pw.EdgeInsets.only(
+                      bottom: i < _stripCopiesOnPage - 1 ? 10 * PdfPageFormat.mm : 0,
+                    ),
+                    child: pw.Container(
+                      width: stripW,
+                      height: stripH,
+                      decoration: boxDeco,
+                      child: pw.Image(stripImg, fit: pw.BoxFit.fill),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    } else {
+      final fImg = pw.MemoryImage(await _frontCrop!.readAsBytes());
+      final bImg = pw.MemoryImage(await _backCrop!.readAsBytes());
+      const cardW = kIdCardWidthMm * PdfPageFormat.mm;
+      const cardH = kIdCardHeightMm * PdfPageFormat.mm;
+      const gapPt = 8.0 * PdfPageFormat.mm;
+
+      pw.Widget cardBox(pw.MemoryImage im) => pw.Container(
+            width: cardW,
+            height: cardH,
+            decoration: boxDeco,
+            child: pw.Image(im, fit: pw.BoxFit.fill),
+          );
+
+      doc.addPage(
+        pw.Page(
+          pageFormat: PdfPageFormat.a4,
+          margin: const pw.EdgeInsets.all(10 * PdfPageFormat.mm),
+          build: (_) {
+            switch (_separateLayout) {
+              case IdCardLayout.stackedCenter:
+                return pw.Center(
+                  child: pw.Column(
+                    mainAxisSize: pw.MainAxisSize.min,
+                    children: [cardBox(fImg), pw.SizedBox(height: gapPt), cardBox(bImg)],
+                  ),
+                );
+              case IdCardLayout.stackedTop:
+                return pw.Align(
+                  alignment: pw.Alignment.topCenter,
+                  child: pw.Padding(
+                    padding: const pw.EdgeInsets.only(top: 10),
+                    child: pw.Row(
+                      mainAxisSize: pw.MainAxisSize.min,
+                      children: [cardBox(fImg), pw.SizedBox(width: gapPt), cardBox(bImg)],
+                    ),
+                  ),
+                );
+              default:
+                return pw.Center(
+                  child: pw.Row(
+                    mainAxisSize: pw.MainAxisSize.min,
+                    children: [cardBox(fImg), pw.SizedBox(width: gapPt), cardBox(bImg)],
+                  ),
+                );
+            }
+          },
+        ),
+      );
+    }
+
+    final docsDir = await getApplicationDocumentsDirectory();
+    final outDir = Directory(p.join(docsDir.path, 'smartprint_generated'));
+    if (!await outDir.exists()) await outDir.create(recursive: true);
+    final out = File(p.join(outDir.path, 'eaadhaar_hq_${_uuid.v4().substring(0, 6)}.pdf'));
+    await out.writeAsBytes(await doc.save());
+    return out;
+  }
+
+  Future<void> _buildAndPrint({bool directPrint = false}) async {
     if (_combinedStripMode && _stripFile == null) return;
     if (!_combinedStripMode && (_frontCrop == null || _backCrop == null)) return;
 
@@ -298,109 +405,7 @@ class _EAadhaarScreenState extends State<EAadhaarScreen> {
     });
 
     try {
-      pw.BoxDecoration? boxDeco;
-      if (_borderMode != 'none') {
-        boxDeco = pw.BoxDecoration(
-          border: pw.Border.all(
-            color: _borderMode == 'black' ? PdfColors.black : PdfColors.grey600,
-            width: _borderThicknessPt,
-          ),
-        );
-      }
-
-      final doc = pw.Document();
-      if (_combinedStripMode) {
-        final stripBytes = await _stripFile!.readAsBytes();
-        final stripImg = pw.MemoryImage(stripBytes);
-        const stripW = kEAadhaarStripWidthMm * PdfPageFormat.mm; // exact 6.7 in
-        const stripH = kEAadhaarStripHeightMm * PdfPageFormat.mm; // exact 2.23 in
-
-        doc.addPage(
-          pw.Page(
-            pageFormat: PdfPageFormat.a4,
-            margin: const pw.EdgeInsets.all(10 * PdfPageFormat.mm),
-            build: (_) => pw.Align(
-              alignment: pw.Alignment.topCenter,
-              child: pw.Padding(
-                padding: const pw.EdgeInsets.only(top: 10),
-                child: pw.Column(
-                  mainAxisSize: pw.MainAxisSize.min,
-                  children: List.generate(
-                    _stripCopiesOnPage,
-                    (i) => pw.Padding(
-                      padding: pw.EdgeInsets.only(
-                        bottom: i < _stripCopiesOnPage - 1 ? 10 * PdfPageFormat.mm : 0,
-                      ),
-                      child: pw.Container(
-                        width: stripW,
-                        height: stripH,
-                        decoration: boxDeco,
-                        child: pw.Image(stripImg, fit: pw.BoxFit.fill),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-      } else {
-        final fImg = pw.MemoryImage(await _frontCrop!.readAsBytes());
-        final bImg = pw.MemoryImage(await _backCrop!.readAsBytes());
-        const cardW = kIdCardWidthMm * PdfPageFormat.mm;
-        const cardH = kIdCardHeightMm * PdfPageFormat.mm;
-        const gapPt = 8.0 * PdfPageFormat.mm;
-
-        pw.Widget cardBox(pw.MemoryImage im) => pw.Container(
-              width: cardW,
-              height: cardH,
-              decoration: boxDeco,
-              child: pw.Image(im, fit: pw.BoxFit.fill),
-            );
-
-        doc.addPage(
-          pw.Page(
-            pageFormat: PdfPageFormat.a4,
-            margin: const pw.EdgeInsets.all(10 * PdfPageFormat.mm),
-            build: (_) {
-              switch (_separateLayout) {
-                case IdCardLayout.stackedCenter:
-                  return pw.Center(
-                    child: pw.Column(
-                      mainAxisSize: pw.MainAxisSize.min,
-                      children: [cardBox(fImg), pw.SizedBox(height: gapPt), cardBox(bImg)],
-                    ),
-                  );
-                case IdCardLayout.stackedTop:
-                  return pw.Align(
-                    alignment: pw.Alignment.topCenter,
-                    child: pw.Padding(
-                      padding: const pw.EdgeInsets.only(top: 10),
-                      child: pw.Row(
-                        mainAxisSize: pw.MainAxisSize.min,
-                        children: [cardBox(fImg), pw.SizedBox(width: gapPt), cardBox(bImg)],
-                      ),
-                    ),
-                  );
-                default:
-                  return pw.Center(
-                    child: pw.Row(
-                      mainAxisSize: pw.MainAxisSize.min,
-                      children: [cardBox(fImg), pw.SizedBox(width: gapPt), cardBox(bImg)],
-                    ),
-                  );
-              }
-            },
-          ),
-        );
-      }
-
-      final docsDir = await getApplicationDocumentsDirectory();
-      final outDir = Directory(p.join(docsDir.path, 'smartprint_generated'));
-      if (!await outDir.exists()) await outDir.create(recursive: true);
-      final out = File(p.join(outDir.path, 'eaadhaar_hq_${_uuid.v4().substring(0, 6)}.pdf'));
-      await out.writeAsBytes(await doc.save());
-
+      final out = await _generateEAadhaarPdf();
       if (!mounted) return;
       final state = context.read<AppState>();
       if (state.selectedPrinter != null) {
@@ -424,7 +429,15 @@ class _EAadhaarScreenState extends State<EAadhaarScreen> {
         _combinedStripMode ? 'eAadhaar_6.7x2.23in.pdf' : 'eAadhaar_Card_HQ.pdf',
         category: 'aadhaar',
       );
-      if (mounted) {
+      if (!mounted) return;
+      if (directPrint) {
+        final job = await state.printDocument(docItem);
+        if (job != null && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Sent to ${job.printerName}: ${job.displayStatus}')),
+          );
+        }
+      } else {
         Navigator.of(context).push(
           MaterialPageRoute(builder: (_) => PrintSettingsScreen(document: docItem)),
         );
@@ -440,14 +453,200 @@ class _EAadhaarScreenState extends State<EAadhaarScreen> {
     }
   }
 
+  Future<void> _openA4PrintPreview() async {
+    if (_combinedStripMode && _stripFile == null) return;
+    if (!_combinedStripMode && (_frontCrop == null || _backCrop == null)) return;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        final borderColor = _borderMode == 'black' ? Colors.black : Colors.grey.shade600;
+        final state = ctx.watch<AppState>();
+        return Dialog(
+          insetPadding: const EdgeInsets.all(14),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'e-Aadhaar A4 Print Preview',
+                            style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800),
+                          ),
+                          Text(
+                            _combinedStripMode
+                                ? '$_stripCopiesOnPage × Strip (6.7×2.23 in) • $_renderDpi DPI • ${state.selectedPrinter?.name ?? "No printer"}'
+                                : 'A4 Front & Back • $_renderDpi DPI • ${state.selectedPrinter?.name ?? "No printer"}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(ctx).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close_rounded),
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Flexible(
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0E1525),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: InteractiveViewer(
+                      minScale: 0.8,
+                      maxScale: 4.5,
+                      child: Center(
+                        child: AspectRatio(
+                          aspectRatio: 210.0 / 297.0,
+                          child: LayoutBuilder(
+                            builder: (_, box) {
+                              final mm = box.maxWidth / 210.0;
+                              Widget stripBox(File imgFile, double wMm, double hMm) => Container(
+                                    width: wMm * mm,
+                                    height: hMm * mm,
+                                    decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      border: _borderMode == 'none'
+                                          ? null
+                                          : Border.all(
+                                              color: borderColor,
+                                              width: (_borderThicknessPt * 0.5 * mm).clamp(0.6, 4.0),
+                                            ),
+                                    ),
+                                    child: Image.file(imgFile, fit: BoxFit.fill),
+                                  );
+
+                              return Container(
+                                color: Colors.white,
+                                padding: EdgeInsets.all(10 * mm),
+                                child: _combinedStripMode
+                                    ? Align(
+                                        alignment: Alignment.topCenter,
+                                        child: Padding(
+                                          padding: EdgeInsets.only(top: 3.5 * mm),
+                                          child: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: List.generate(
+                                              _stripCopiesOnPage,
+                                              (i) => Padding(
+                                                padding: EdgeInsets.only(
+                                                  bottom: i < _stripCopiesOnPage - 1 ? 10 * mm : 0,
+                                                ),
+                                                child: stripBox(
+                                                  _stripFile!,
+                                                  kEAadhaarStripWidthMm,
+                                                  kEAadhaarStripHeightMm,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                    : _separateLayout == IdCardLayout.stackedCenter
+                                        ? Center(
+                                            child: Column(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                stripBox(_frontCrop!, kIdCardWidthMm, kIdCardHeightMm),
+                                                SizedBox(height: 8 * mm),
+                                                stripBox(_backCrop!, kIdCardWidthMm, kIdCardHeightMm),
+                                              ],
+                                            ),
+                                          )
+                                        : Align(
+                                            alignment: _separateLayout == IdCardLayout.stackedTop
+                                                ? Alignment.topCenter
+                                                : Alignment.center,
+                                            child: Padding(
+                                              padding: EdgeInsets.only(
+                                                top: _separateLayout == IdCardLayout.stackedTop ? 3.5 * mm : 0,
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  stripBox(_frontCrop!, kIdCardWidthMm, kIdCardHeightMm),
+                                                  SizedBox(width: 8 * mm),
+                                                  stripBox(_backCrop!, kIdCardWidthMm, kIdCardHeightMm),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _buildAndPrint(directPrint: false);
+                        },
+                        icon: const Icon(Icons.tune_rounded, size: 17),
+                        label: const Text('Settings'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      flex: 2,
+                      child: FilledButton.icon(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _buildAndPrint(directPrint: true);
+                        },
+                        icon: const Icon(Icons.print_rounded, size: 18),
+                        label: const Text('Print Now', style: TextStyle(fontWeight: FontWeight.w700)),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final hasReadyOutput =
         _combinedStripMode ? _stripFile != null : (_frontCrop != null && _backCrop != null);
 
+    final appState = context.watch<AppState>();
+
     return Scaffold(
-      appBar: AppBar(title: const Text('e-Aadhaar Print (6.7 × 2.23 in)')),
+      appBar: AppBar(
+        title: const Text('e-Aadhaar Print (6.7 × 2.23 in)'),
+        actions: [
+          IconButton(
+            tooltip: 'Switch Printer',
+            icon: const Icon(Icons.print_rounded),
+            onPressed: () => showPrinterPickerSheet(context, appState),
+          ),
+        ],
+      ),
       body: SafeArea(
         top: false,
         child: ListView(
@@ -623,17 +822,49 @@ class _EAadhaarScreenState extends State<EAadhaarScreen> {
                   ),
                 ),
               ),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 16)),
-                onPressed: _busy ? null : _buildAndPrint,
-                icon: const Icon(Icons.print_rounded),
-                label: Text(
-                  _combinedStripMode
-                      ? 'Print 6.7 × 2.23 in (Photo Quality)'
-                      : 'Print e-Aadhaar (Photo Quality)',
-                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+              const SizedBox(height: 12),
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.print_rounded, color: AppTheme.primary),
+                  title: Text(
+                    appState.selectedPrinter?.name ?? 'No printer selected',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                  ),
+                  subtitle: Text(
+                    appState.printerConnected ? 'Ready • Tap to change printer' : 'Tap to select printer',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  trailing: const Text('Switch', style: TextStyle(color: AppTheme.primary, fontWeight: FontWeight.w700)),
+                  onTap: () => showPrinterPickerSheet(context, appState),
                 ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 15)),
+                      onPressed: _busy ? null : _openA4PrintPreview,
+                      icon: const Icon(Icons.preview_rounded, size: 19),
+                      label: const Text('Preview A4'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 2,
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 15)),
+                      onPressed: _busy ? null : () => _buildAndPrint(directPrint: false),
+                      icon: const Icon(Icons.print_rounded),
+                      label: Text(
+                        _combinedStripMode ? 'Print 6.7 × 2.23 in' : 'Print e-Aadhaar',
+                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ],

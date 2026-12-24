@@ -47,7 +47,7 @@ jobs:
           $exe = Resolve-Path "dist/smartprintpk.exe"
           $sizeMb = [math]::Round((Get-Item $exe).Length / 1MB, 1)
           Write-Host "Built smartprintpk.exe: $sizeMb MB"
-          $proc = Start-Process -FilePath $exe -ArgumentList "--headless","--port","18765","--no-mdns" -PassThru
+          $proc = Start-Process -FilePath $exe -ArgumentList "--headless","--no-install","--port","18765","--no-mdns" -PassThru
           try {
             $ok = $false
             for ($i = 0; $i -lt 30; $i++) {

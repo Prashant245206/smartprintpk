@@ -21,9 +21,10 @@ class ApiException implements Exception {
 }
 
 class SmartPrintApiClient {
+  static final http.Client _http = http.Client();
   final Duration timeout;
 
-  const SmartPrintApiClient({this.timeout = const Duration(seconds: 12)});
+  const SmartPrintApiClient({this.timeout = const Duration(seconds: 7)});
 
   Map<String, String> _headers(String? token) => {
         if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
@@ -43,30 +44,82 @@ class SmartPrintApiClient {
   Future<bool> pingBaseUrl(String baseUrl, {Duration? probeTimeout}) async {
     final isHttps = baseUrl.startsWith('https://');
     final dur = probeTimeout ??
-        (isHttps ? const Duration(milliseconds: 3500) : const Duration(milliseconds: 1600));
+        (isHttps ? const Duration(milliseconds: 2200) : const Duration(milliseconds: 750));
     try {
-      final resp = await http.get(Uri.parse('$baseUrl/api/ping')).timeout(dur);
+      final resp = await _http.get(Uri.parse('$baseUrl/api/ping')).timeout(dur);
       if (resp.statusCode == 200) return true;
-      // Fallback for legacy v1.0 servers without /api/ping
-      final st = await http.get(Uri.parse('$baseUrl/api/status')).timeout(dur);
+      final st = await _http.get(Uri.parse('$baseUrl/api/status')).timeout(dur);
       return st.statusCode == 200;
     } catch (_) {
       return false;
     }
   }
 
-  /// Probes routes in priority order: Local LAN -> smartprintpk.local -> Tailscale -> Remote HTTPS.
+  Future<String?> _raceFirstReachable(List<String> urls, Duration dur) async {
+    if (urls.isEmpty) return null;
+    final completer = Completer<String?>();
+    var remaining = urls.length;
+    for (final url in urls) {
+      pingBaseUrl(url, probeTimeout: dur).then((ok) {
+        if (ok && !completer.isCompleted) {
+          completer.complete(url);
+        } else {
+          remaining--;
+          if (remaining == 0 && !completer.isCompleted) {
+            completer.complete(null);
+          }
+        }
+      });
+    }
+    return completer.future;
+  }
+
+  /// Parallel hybrid route resolution:
+  /// Tier 1: Races all local LAN / Hotspot IPs simultaneously (< 750 ms).
+  /// Tier 2: Races mDNS / Tailscale / Remote HTTPS simultaneously if offline locally.
   Future<String?> resolveBestBaseUrl(ReceiverDevice device) async {
-    for (final candidate in device.candidateBaseUrls()) {
-      if (await pingBaseUrl(candidate)) {
-        return candidate;
+    final all = device.candidateBaseUrls();
+    final localUrls = <String>[];
+    final remoteUrls = <String>[];
+
+    final hotspotUrl = 'http://192.168.137.1:${device.port}';
+    void addLocal(String u) {
+      if (!localUrls.contains(u)) localUrls.add(u);
+    }
+
+    for (final u in all) {
+      final isRemoteOrMdns = (device.remoteUrl != null && u.startsWith(device.remoteUrl!)) ||
+          (device.mdnsHost != null && u.contains(device.mdnsHost!)) ||
+          (device.tailscaleIp != null && u.contains(device.tailscaleIp!)) ||
+          u.startsWith('https://');
+      if (isRemoteOrMdns) {
+        if (!remoteUrls.contains(u)) remoteUrls.add(u);
+      } else {
+        addLocal(u);
       }
     }
-    return null;
+    addLocal(hotspotUrl);
+
+    // Move last active local route to the front for immediate connection
+    final active = device.activeBaseUrl;
+    if (active != null && localUrls.remove(active)) {
+      localUrls.insert(0, active);
+    }
+
+    final hitLocal = await _raceFirstReachable(
+      localUrls,
+      const Duration(milliseconds: 750),
+    );
+    if (hitLocal != null) return hitLocal;
+
+    return _raceFirstReachable(
+      remoteUrls,
+      const Duration(milliseconds: 2200),
+    );
   }
 
   Future<Map<String, dynamic>> getStatusByUrl(String baseUrl) async {
-    final resp = await http
+    final resp = await _http
         .get(Uri.parse('$baseUrl/api/status'))
         .timeout(timeout);
     if (resp.statusCode != 200) {
@@ -168,7 +221,7 @@ class SmartPrintApiClient {
 
   Future<(String?, List<PrinterInfo>)> getPrinters(ReceiverDevice device) async {
     final uri = Uri.parse('${device.baseUrl}/api/printers');
-    final resp = await http.get(uri, headers: _headers(device.token)).timeout(timeout);
+    final resp = await _http.get(uri, headers: _headers(device.token)).timeout(timeout);
     if (resp.statusCode != 200) {
       throw ApiException(resp.statusCode, _extractError(resp));
     }
@@ -182,7 +235,7 @@ class SmartPrintApiClient {
 
   Future<void> selectPrinter(ReceiverDevice device, String printerName) async {
     final uri = Uri.parse('${device.baseUrl}/api/printers/select');
-    final resp = await http
+    final resp = await _http
         .post(
           uri,
           headers: {
@@ -219,7 +272,7 @@ class SmartPrintApiClient {
       ),
     );
 
-    final streamed = await req.send().timeout(const Duration(seconds: 90));
+    final streamed = await _http.send(req).timeout(const Duration(seconds: 45));
     final resp = await http.Response.fromStream(streamed);
     if (resp.statusCode != 202 && resp.statusCode != 200) {
       throw ApiException(resp.statusCode, _extractError(resp));
@@ -230,7 +283,7 @@ class SmartPrintApiClient {
 
   Future<List<PrintJob>> getJobs(ReceiverDevice device) async {
     final uri = Uri.parse('${device.baseUrl}/api/jobs');
-    final resp = await http.get(uri, headers: _headers(device.token)).timeout(timeout);
+    final resp = await _http.get(uri, headers: _headers(device.token)).timeout(timeout);
     if (resp.statusCode != 200) {
       throw ApiException(resp.statusCode, _extractError(resp));
     }
@@ -242,7 +295,7 @@ class SmartPrintApiClient {
 
   Future<PrintJob> getJob(ReceiverDevice device, String jobId) async {
     final uri = Uri.parse('${device.baseUrl}/api/jobs/$jobId');
-    final resp = await http.get(uri, headers: _headers(device.token)).timeout(timeout);
+    final resp = await _http.get(uri, headers: _headers(device.token)).timeout(timeout);
     if (resp.statusCode != 200) {
       throw ApiException(resp.statusCode, _extractError(resp));
     }

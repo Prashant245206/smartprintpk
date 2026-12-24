@@ -17,7 +17,7 @@ class DiscoveryService {
   static const String _magic = 'SMARTPRINT_DISCOVER_V1';
 
   Future<List<ReceiverDevice>> discover({
-    Duration timeout = const Duration(seconds: 3),
+    Duration timeout = const Duration(milliseconds: 1600),
   }) async {
     final found = <String, ReceiverDevice>{};
 
@@ -38,6 +38,8 @@ class DiscoveryService {
     try {
       socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
       socket.broadcastEnabled = true;
+      final done = Completer<void>();
+      Timer? earlyTimer;
 
       final sub = socket.listen((event) {
         if (event != RawSocketEvent.read) return;
@@ -61,6 +63,10 @@ class DiscoveryService {
               selectedPrinter: data['selected_printer']?.toString(),
               printerConnected: data['printer_connected'] == true,
             );
+            // Return quickly once first responder answers instead of waiting full timeout
+            earlyTimer ??= Timer(const Duration(milliseconds: 300), () {
+              if (!done.isCompleted) done.complete();
+            });
           }
         } catch (_) {}
       });
@@ -85,7 +91,8 @@ class DiscoveryService {
         } catch (_) {}
       }
 
-      await Future.delayed(timeout);
+      await Future.any([done.future, Future.delayed(timeout)]);
+      earlyTimer?.cancel();
       await sub.cancel();
     } catch (_) {
     } finally {

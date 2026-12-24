@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/job_card.dart';
+import '../widgets/printer_picker_sheet.dart';
 import '../widgets/status_badge.dart';
 import 'aadhaar_card_screen.dart';
 import 'document_scanner_screen.dart';
@@ -170,58 +171,63 @@ class DashboardScreen extends StatelessWidget {
                     style: TextStyle(color: Colors.white.withOpacity(0.76), fontSize: 12),
                   ),
                   const SizedBox(height: 16),
-                  Row(
-                    children: [
-                      Container(
-                        width: 42,
-                        height: 42,
-                        decoration: BoxDecoration(
-                          color: Colors.white.withOpacity(0.14),
-                          borderRadius: BorderRadius.circular(13),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () => showPrinterPickerSheet(context, state),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 42,
+                          height: 42,
+                          decoration: BoxDecoration(
+                            color: Colors.white.withOpacity(0.14),
+                            borderRadius: BorderRadius.circular(13),
+                          ),
+                          child: const Icon(Icons.print_rounded, color: Colors.white, size: 22),
                         ),
-                        child: const Icon(Icons.print_rounded, color: Colors.white, size: 22),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              state.selectedPrinter?.name ?? 'No printer selected',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.w700,
-                                fontSize: 15,
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                state.selectedPrinter?.name ?? 'No printer selected',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 15,
+                                ),
                               ),
-                            ),
-                            Text(
-                              state.printerConnected
-                                  ? 'Connected & Ready'
-                                  : (state.selectedPrinter?.statusText ?? 'Connect in Settings'),
-                              style: TextStyle(
-                                color: state.printerConnected
-                                    ? const Color(0xFF6EE7B7)
-                                    : const Color(0xFFFDE68A),
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
+                              Text(
+                                state.printerConnected
+                                    ? 'Tap to switch printer • Ready'
+                                    : (state.selectedPrinter?.statusText ?? 'Tap to select printer'),
+                                style: TextStyle(
+                                  color: state.printerConnected
+                                      ? const Color(0xFF6EE7B7)
+                                      : const Color(0xFFFDE68A),
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                      TextButton(
-                        style: TextButton.styleFrom(
-                          foregroundColor: Colors.white,
-                          backgroundColor: Colors.white.withOpacity(0.15),
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            backgroundColor: Colors.white.withOpacity(0.18),
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          onPressed: () => showPrinterPickerSheet(context, state),
+                          icon: const Icon(Icons.swap_horiz_rounded, size: 16),
+                          label: const Text('Switch', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
                         ),
-                        onPressed: () => onNavigate(3),
-                        child: const Text('Settings', style: TextStyle(fontSize: 12.5)),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                   if (state.offlineOutboxCount > 0) ...[
                     const SizedBox(height: 12),

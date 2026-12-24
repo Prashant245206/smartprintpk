@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from app.installer import get_install_dir, get_installed_exe_path
 from app.remote_tunnel import get_startup_command
 from app.updater import is_newer_version, normalize_version, parse_release_json
 
@@ -54,3 +55,5 @@ def test_startup_command_uses_background_flag():
     cmd_fg = get_startup_command(background=False)
     assert "--background" in cmd_bg
     assert "--background" not in cmd_fg
+    assert get_installed_exe_path().parent == get_install_dir()
+    assert get_installed_exe_path().name == "smartprintpk.exe"

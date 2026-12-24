@@ -108,7 +108,18 @@ _PRINTER_ATTR_WORK_OFFLINE = 0x00000400
 _GDI_LOCK = threading.Lock()
 _CAPS_CACHE_LOCK = threading.Lock()
 _CAPS_CACHE: dict[tuple[str, str], tuple[float, PrinterCapabilities]] = {}
-_CAPS_CACHE_TTL_SECONDS = 120.0
+_CAPS_CACHE_TTL_SECONDS = 300.0  # 5-minute capability cache for ultra-fast /api/printers
+
+
+def warm_printer_caches_async() -> None:
+    """Pre-warm Windows GDI capability cache in background so mobile connects instantaneously."""
+    def _worker():
+        try:
+            list_printers(include_capabilities=True)
+        except Exception:
+            pass
+
+    threading.Thread(target=_worker, name="smartprintpk-warm-printers", daemon=True).start()
 
 
 def _status_text_from_code(status_code: int, attributes: int = 0) -> tuple[bool, str]:

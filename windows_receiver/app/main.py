@@ -56,6 +56,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=f"{APP_NAME} - Lightweight Windows Print Server")
     parser.add_argument("--headless", action="store_true", help="Run server without GUI/tray icon")
     parser.add_argument("--background", action="store_true", help="Start minimized silently in Windows system tray")
+    parser.add_argument("--no-install", action="store_true", help="Skip one-time permanent install & startup registration")
     parser.add_argument("--port", type=int, default=None, help="Override HTTP listen port (default 8765)")
     parser.add_argument("--no-mdns", action="store_true", help="Disable mDNS advertisement (UDP discovery stays ON)")
     parser.add_argument("--print-pin", action="store_true", help="Print active pairing PIN to stdout (headless mode)")
@@ -106,7 +107,11 @@ def main() -> int:
 
     from .tray_gui import MinimalTrayApp
 
-    gui = MinimalTrayApp(controller, start_minimized=args.background)
+    gui = MinimalTrayApp(
+        controller,
+        start_minimized=args.background,
+        skip_install=args.no_install,
+    )
     gui.run()
     return 0
 

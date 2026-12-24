@@ -9,6 +9,7 @@ import '../models/print_settings.dart';
 import '../models/printer_info.dart';
 import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
+import '../widgets/printer_picker_sheet.dart';
 
 class PrintSettingsScreen extends StatefulWidget {
   final DocumentItem document;
@@ -252,6 +253,18 @@ class _PrintSettingsScreenState extends State<PrintSettingsScreen> {
                             ),
                           ],
                         ),
+                      ),
+                      TextButton.icon(
+                        onPressed: () async {
+                          final picked = await showPrinterPickerSheet(context, state);
+                          if (picked != null && mounted) {
+                            setState(() {
+                              _settings = _settings.clampToCapabilities(picked.capabilities);
+                            });
+                          }
+                        },
+                        icon: const Icon(Icons.swap_horiz_rounded, size: 17),
+                        label: const Text('Printer'),
                       ),
                     ],
                   ),
