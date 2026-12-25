@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 APP_NAME = "smartprintpk"
-APP_VERSION = "3.4.1"
+APP_VERSION = "3.4.2"
 API_VERSION = "2.0"
 LEGACY_APP_NAME = "SmartPrintReceiver"
 DEFAULT_PORT = 8765

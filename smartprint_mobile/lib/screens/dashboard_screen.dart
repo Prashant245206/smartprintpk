@@ -16,10 +16,19 @@ import 'photo_studio_screen.dart';
 import 'print_settings_screen.dart';
 import 'qr_scanner_screen.dart';
 
-class DashboardScreen extends StatelessWidget {
+class DashboardScreen extends StatefulWidget {
   final ValueChanged<int> onNavigate;
 
   const DashboardScreen({super.key, required this.onNavigate});
+
+  @override
+  State<DashboardScreen> createState() => _DashboardScreenState();
+}
+
+class _DashboardScreenState extends State<DashboardScreen> {
+  bool _printerBannerMinimized = false;
+
+  ValueChanged<int> get onNavigate => widget.onNavigate;
 
   @override
   Widget build(BuildContext context) {
@@ -115,7 +124,9 @@ class DashboardScreen extends StatelessWidget {
                     children: [
                       Expanded(
                         child: Text(
-                          state.activeReceiver?.serverName ?? 'Windows Receiver',
+                          _printerBannerMinimized
+                              ? (state.selectedPrinter?.name ?? 'No printer selected')
+                              : (state.activeReceiver?.serverName ?? 'Windows Receiver'),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
@@ -161,74 +172,112 @@ class DashboardScreen extends StatelessWidget {
                           ],
                         ),
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    state.activeReceiver?.baseUrl ?? 'Tap QR icon to pair with smartprintpk Windows',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: Colors.white.withOpacity(0.76), fontSize: 12),
-                  ),
-                  const SizedBox(height: 16),
-                  InkWell(
-                    borderRadius: BorderRadius.circular(14),
-                    onTap: () => showPrinterPickerSheet(context, state),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 42,
-                          height: 42,
-                          decoration: BoxDecoration(
-                            color: Colors.white.withOpacity(0.14),
-                            borderRadius: BorderRadius.circular(13),
+                      if (_printerBannerMinimized) ...[
+                        const SizedBox(width: 6),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: () => showPrinterPickerSheet(context, state),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withOpacity(0.16),
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: const Text(
+                              'Switch',
+                              style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700),
+                            ),
                           ),
-                          child: const Icon(Icons.print_rounded, color: Colors.white, size: 22),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                state.selectedPrinter?.name ?? 'No printer selected',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 15,
-                                ),
-                              ),
-                              Text(
-                                state.printerConnected
-                                    ? 'Tap to switch printer • Ready'
-                                    : (state.selectedPrinter?.statusText ?? 'Tap to select printer'),
-                                style: TextStyle(
-                                  color: state.printerConnected
-                                      ? const Color(0xFF6EE7B7)
-                                      : const Color(0xFFFDE68A),
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        TextButton.icon(
-                          style: TextButton.styleFrom(
-                            foregroundColor: Colors.white,
-                            backgroundColor: Colors.white.withOpacity(0.18),
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                          ),
-                          onPressed: () => showPrinterPickerSheet(context, state),
-                          icon: const Icon(Icons.swap_horiz_rounded, size: 16),
-                          label: const Text('Switch', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
                         ),
                       ],
-                    ),
+                      const SizedBox(width: 4),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () => setState(() => _printerBannerMinimized = !_printerBannerMinimized),
+                        child: Tooltip(
+                          message: _printerBannerMinimized ? 'Expand active printer' : 'Minimize active printer',
+                          child: Padding(
+                            padding: const EdgeInsets.all(4),
+                            child: Icon(
+                              _printerBannerMinimized
+                                  ? Icons.keyboard_arrow_down_rounded
+                                  : Icons.keyboard_arrow_up_rounded,
+                              color: Colors.white70,
+                              size: 20,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
+                  if (!_printerBannerMinimized) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      state.activeReceiver?.baseUrl ?? 'Tap QR icon to pair with smartprintpk Windows',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: Colors.white.withOpacity(0.76), fontSize: 12),
+                    ),
+                    const SizedBox(height: 16),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: () => showPrinterPickerSheet(context, state),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 42,
+                            height: 42,
+                            decoration: BoxDecoration(
+                              color: Colors.white.withOpacity(0.14),
+                              borderRadius: BorderRadius.circular(13),
+                            ),
+                            child: const Icon(Icons.print_rounded, color: Colors.white, size: 22),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  state.selectedPrinter?.name ?? 'No printer selected',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 15,
+                                  ),
+                                ),
+                                Text(
+                                  state.printerConnected
+                                      ? 'Tap to switch printer • Ready'
+                                      : (state.selectedPrinter?.statusText ?? 'Tap to select printer'),
+                                  style: TextStyle(
+                                    color: state.printerConnected
+                                        ? const Color(0xFF6EE7B7)
+                                        : const Color(0xFFFDE68A),
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          TextButton.icon(
+                            style: TextButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              backgroundColor: Colors.white.withOpacity(0.18),
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onPressed: () => showPrinterPickerSheet(context, state),
+                            icon: const Icon(Icons.swap_horiz_rounded, size: 16),
+                            label: const Text('Switch', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   if (state.offlineOutboxCount > 0) ...[
                     const SizedBox(height: 12),
                     StatusBadge(

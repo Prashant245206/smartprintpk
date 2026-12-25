@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:open_filex/open_filex.dart';
 import 'package:path/path.dart' as p;
@@ -10,8 +11,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// Central version descriptor — keep synced with pubspec.yaml & android/app/build.gradle.
 class AppVersion {
-  static const String version = '3.4.1';
-  static const int buildNumber = 13;
+  static const String version = '3.4.2';
+  static const int buildNumber = 14;
   static const String display = '$version+$buildNumber';
 }
 
@@ -91,6 +92,28 @@ class AppUpdateInfo {
       publishedAt: publishedRaw != null ? DateTime.tryParse(publishedRaw) : null,
     );
   }
+}
+
+class ApkInstallCheck {
+  final bool canRequestInstalls;
+  final bool apkValid;
+  final bool samePackage;
+  final bool signatureMatches;
+  final bool isDowngrade;
+  final bool apkIsDebugSigned;
+  final String installedSha256;
+  final String apkSha256;
+
+  const ApkInstallCheck({
+    this.canRequestInstalls = true,
+    this.apkValid = true,
+    this.samePackage = true,
+    this.signatureMatches = true,
+    this.isDowngrade = false,
+    this.apkIsDebugSigned = false,
+    this.installedSha256 = '',
+    this.apkSha256 = '',
+  });
 }
 
 /// Checks GitHub Releases (`releases/latest`) for official published updates
@@ -366,6 +389,60 @@ class AppUpdateService {
       rethrow;
     } finally {
       client.close();
+    }
+  }
+
+  static const MethodChannel _installerChannel = MethodChannel('com.smartprint.mobile/installer');
+
+  /// Inspects whether the downloaded APK matches the installed app's signing key
+  /// and whether "Install unknown apps" permission is granted.
+  Future<ApkInstallCheck> inspectApkCompatibility(File apkFile) async {
+    if (!Platform.isAndroid) return const ApkInstallCheck();
+    try {
+      final raw = await _installerChannel.invokeMapMethod<String, dynamic>(
+        'inspectApkCompatibility',
+        {'apkPath': apkFile.path},
+      );
+      if (raw == null) return const ApkInstallCheck();
+      return ApkInstallCheck(
+        canRequestInstalls: raw['canRequestInstalls'] != false,
+        apkValid: raw['apkValid'] != false,
+        samePackage: raw['samePackage'] != false,
+        signatureMatches: raw['signatureMatches'] != false,
+        isDowngrade: raw['isDowngrade'] == true,
+        apkIsDebugSigned: raw['apkIsDebugSigned'] == true,
+        installedSha256: (raw['installedSha256'] ?? '').toString(),
+        apkSha256: (raw['apkSha256'] ?? '').toString(),
+      );
+    } catch (_) {
+      return const ApkInstallCheck();
+    }
+  }
+
+  /// Opens Android's "Install unknown apps" permission page for smartprintpk.
+  Future<bool> openUnknownSourcesSettings() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return (await _installerChannel.invokeMethod<bool>('openUnknownSourcesSettings')) == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Saves a downloaded APK into public Android Downloads so uninstalling an
+  /// old build won't delete the cached update file.
+  Future<String?> saveApkToDownloads(File apkFile, String version) async {
+    if (!Platform.isAndroid) return null;
+    try {
+      return await _installerChannel.invokeMethod<String>(
+        'saveApkToDownloads',
+        {
+          'apkPath': apkFile.path,
+          'fileName': 'smartprintpk_v$version.apk',
+        },
+      );
+    } catch (_) {
+      return null;
     }
   }
 

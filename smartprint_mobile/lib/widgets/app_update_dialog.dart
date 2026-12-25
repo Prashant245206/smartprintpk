@@ -42,6 +42,8 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
   int _receivedBytes = 0;
   int? _totalBytes;
   File? _downloadedApk;
+  ApkInstallCheck? _installCheck;
+  String? _savedDownloadLocation;
   String? _statusMessage;
   String? _error;
 
@@ -90,19 +92,51 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
     }
   }
 
-  Future<void> _launchInstaller(File file) async {
+  Future<void> _launchInstaller(File file, {bool bypassSignatureCheck = false}) async {
+    final check = await widget.service.inspectApkCompatibility(file);
+    if (!mounted) return;
+
+    if (!check.canRequestInstalls) {
+      setState(() {
+        _installCheck = check;
+        _statusMessage = null;
+        _error = 'Allow "Install unknown apps" for smartprintpk, then tap Install Update again.';
+      });
+      return;
+    }
+
+    if (!bypassSignatureCheck && !check.signatureMatches) {
+      final savedLoc = await widget.service.saveApkToDownloads(file, widget.update.version);
+      if (!mounted) return;
+      setState(() {
+        _installCheck = check;
+        _savedDownloadLocation = savedLoc;
+        _statusMessage = savedLoc != null
+            ? 'Saved update APK to $savedLoc'
+            : null;
+        _error =
+            'Signing certificate mismatch: your installed app has a different signing key than this release. '
+            'Android blocks overwriting across different keys with "App not installed".\n\n'
+            '${savedLoc != null ? 'The new APK is already saved in $savedLoc. ' : ''}'
+            'Uninstall old smartprintpk once, then install the saved APK from Files / Downloads.';
+      });
+      return;
+    }
+
     final result = await widget.service.installDownloadedApk(file);
     if (!mounted) return;
     if (result.type == ResultType.done) {
       setState(() {
-        _statusMessage =
-            'Installer opened. Tap "Update / Install". If Android shows "App not installed" due to a signing change, uninstall the old app once and retry.';
+        _installCheck = check;
+        _error = null;
+        _statusMessage = 'Installer opened. Tap "Update / Install" to complete.';
       });
     } else {
       setState(() {
+        _installCheck = check;
         _error = result.message.isNotEmpty
             ? result.message
-            : 'Could not launch package installer. Allow "Install unknown apps" for smartprintpk and tap Retry Install.';
+            : 'Could not launch package installer. Allow "Install unknown apps" for smartprintpk and tap Install Update.';
       });
     }
   }
@@ -224,21 +258,44 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
               ],
               if (!Platform.isAndroid ? false : (_downloadedApk != null || _error != null)) ...[
                 const SizedBox(height: 6),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    onPressed: () async {
-                      final url = widget.update.apkDownloadUrl ?? widget.update.releaseUrl;
-                      await Clipboard.setData(ClipboardData(text: url));
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('APK download link copied.')),
-                        );
-                      }
-                    },
-                    icon: const Icon(Icons.link_rounded, size: 16),
-                    label: const Text('Copy Direct APK Link', style: TextStyle(fontSize: 12)),
-                  ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    if (_installCheck != null && !_installCheck!.canRequestInstalls)
+                      FilledButton.tonalIcon(
+                        onPressed: () => widget.service.openUnknownSourcesSettings(),
+                        icon: const Icon(Icons.security_rounded, size: 16),
+                        label: const Text('Allow Install Permission', style: TextStyle(fontSize: 12)),
+                      ),
+                    if (_downloadedApk != null && _savedDownloadLocation == null)
+                      TextButton.icon(
+                        onPressed: () async {
+                          final loc = await widget.service.saveApkToDownloads(_downloadedApk!, info.version);
+                          if (mounted && loc != null) {
+                            setState(() => _savedDownloadLocation = loc);
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Saved to $loc')),
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.save_alt_rounded, size: 16),
+                        label: const Text('Save to Downloads', style: TextStyle(fontSize: 12)),
+                      ),
+                    TextButton.icon(
+                      onPressed: () async {
+                        final url = widget.update.apkDownloadUrl ?? widget.update.releaseUrl;
+                        await Clipboard.setData(ClipboardData(text: url));
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('APK download link copied.')),
+                          );
+                        }
+                      },
+                      icon: const Icon(Icons.link_rounded, size: 16),
+                      label: const Text('Copy APK Link', style: TextStyle(fontSize: 12)),
+                    ),
+                  ],
                 ),
               ],
             ],
@@ -280,9 +337,16 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                 )
               else if (_downloadedApk != null)
                 FilledButton.icon(
-                  onPressed: () => _launchInstaller(_downloadedApk!),
+                  onPressed: () => _launchInstaller(
+                    _downloadedApk!,
+                    bypassSignatureCheck: _installCheck != null && !_installCheck!.signatureMatches,
+                  ),
                   icon: const Icon(Icons.install_mobile_rounded, size: 18),
-                  label: const Text('Install Update'),
+                  label: Text(
+                    _installCheck != null && !_installCheck!.signatureMatches
+                        ? 'Try Install Anyway'
+                        : 'Install Update',
+                  ),
                 )
               else
                 FilledButton.icon(

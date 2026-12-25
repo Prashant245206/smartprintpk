@@ -174,11 +174,12 @@ class MinimalTrayApp:
         self.controller = controller
         self.runtime = controller.runtime
         self._start_minimized = start_minimized
-        self._ui_queue: "queue.Queue[str]" = queue.Queue()
+        self._ui_queue: "queue.Queue[object]" = queue.Queue()
         self._quitting = False
         self._ui_built = False
         self._tray_icon: Optional[pystray.Icon] = None
         self._printer_names: List[str] = []
+        self._last_tray_sig: tuple = ()
         self._last_qr_payload: str = ""
         self._qr_photo: Optional[ImageTk.PhotoImage] = None
         self._logo_photo: Optional[ImageTk.PhotoImage] = None
@@ -264,22 +265,47 @@ class MinimalTrayApp:
                 fg="white",
             )
 
+    def _sync_tray_state(
+        self,
+        running: bool,
+        selected,
+        primary_ip: str,
+        port: int,
+        pin: str,
+        *,
+        refresh_menu: bool = False,
+    ) -> None:
+        if self._tray_icon is None:
+            return
+        connected = bool(selected and selected.is_connected)
+        printer_name = selected.name if selected else "No printer"
+        printer_state = "Ready" if connected else "Offline"
+        short_printer = printer_name if len(printer_name) <= 34 else printer_name[:31] + "..."
+        title = (
+            f"{APP_NAME} ({'ON' if running else 'OFF'}) | "
+            f"{short_printer} ({printer_state}) | {primary_ip}:{port} | PIN {pin}"
+        )[:124]
+        sig = (running, connected, printer_name, tuple(self._printer_names))
+        try:
+            self._tray_icon.icon = _build_badge_icon(running, connected)
+            self._tray_icon.title = title
+            if refresh_menu or sig != self._last_tray_sig:
+                self._last_tray_sig = sig
+                self._tray_icon.update_menu()
+        except Exception:
+            pass
+
     def _refresh_tray_only(self) -> None:
         if self._tray_icon is None:
             return
         running = self.controller.is_running
+        printers = list_printers(include_capabilities=False)
+        self._printer_names = [p.name for p in printers]
         selected = self.runtime.current_printer()
-        connected = bool(selected and selected.is_connected)
         routes = self.runtime.connection_routes()
         cfg = self.runtime.config_store.config
         primary_ip = routes["local_ips"][0] if routes["local_ips"] else "127.0.0.1"
-        try:
-            self._tray_icon.icon = _build_badge_icon(running, connected)
-            self._tray_icon.title = (
-                f"{APP_NAME}: {'ON' if running else 'OFF'} | {primary_ip}:{cfg.port} | PIN {cfg.pin}"
-            )
-        except Exception:
-            pass
+        self._sync_tray_state(running, selected, primary_ip, cfg.port, cfg.pin)
 
     def _px(self, logical: float) -> int:
         return max(1, int(round(logical * self._scale)))
@@ -691,6 +717,15 @@ class MinimalTrayApp:
             pady=self._px(3),
         ).pack(side="right")
 
+        _hover_btn(
+            foot,
+            text="Minimize",
+            command=self.hide_window,
+            font=self._font("Segoe UI", 8, "bold"),
+            padx=self._px(12),
+            pady=self._px(3),
+        ).pack(side="right", padx=(0, self._px(8)))
+
         self.update_btn = _hover_btn(
             foot,
             text="Check Update",
@@ -727,9 +762,33 @@ class MinimalTrayApp:
             payload += f"&remote={quote(remote_url, safe='')}"
         return base, payload
 
+    def _build_tray_printer_menu_items(self):
+        printers = list_printers(include_capabilities=False)
+        selected = self.runtime.current_printer()
+        active_name = selected.name if selected else None
+        if not printers:
+            return (pystray.MenuItem("No Windows printers found", lambda: None, enabled=False),)
+        items = []
+        for p_info in printers:
+            status_tag = "Ready" if p_info.is_connected else "Offline"
+            pname = p_info.name
+            items.append(
+                pystray.MenuItem(
+                    f"{pname} ({status_tag})",
+                    lambda _icon, _item, target=pname: self._ui_queue.put(("select_printer", target)),
+                    checked=lambda _item, target=pname, cur=active_name: target == cur,
+                    radio=True,
+                )
+            )
+        return tuple(items)
+
     def _start_tray(self) -> None:
         menu = pystray.Menu(
             pystray.MenuItem(f"Open {APP_NAME}", lambda: self._ui_queue.put("show"), default=True),
+            pystray.MenuItem(
+                "Active Printer",
+                pystray.Menu(self._build_tray_printer_menu_items),
+            ),
             pystray.MenuItem("Open Web Print Page", lambda: self._ui_queue.put("open_web")),
             pystray.MenuItem("Toggle Server ON/OFF", lambda: self._ui_queue.put("toggle")),
             pystray.MenuItem("Regenerate PIN", lambda: self._ui_queue.put("new_pin")),
@@ -790,7 +849,13 @@ class MinimalTrayApp:
                 action = self._ui_queue.get_nowait()
             except queue.Empty:
                 break
-            if action == "show":
+            if isinstance(action, tuple) and len(action) == 2 and action[0] == "select_printer":
+                chosen = str(action[1])
+                self.runtime.config_store.set_selected_printer(chosen)
+                if self._ui_built:
+                    self._update_caps_summary_async(chosen)
+                needs_refresh = True
+            elif action == "show":
                 self.show_window()
             elif action == "open_web":
                 self._on_open_web_ui()
@@ -901,14 +966,7 @@ class MinimalTrayApp:
             except Exception as exc:
                 logger.warning("QR render error: %s", exc)
 
-        if self._tray_icon is not None:
-            try:
-                self._tray_icon.icon = _build_badge_icon(running, connected)
-                self._tray_icon.title = (
-                    f"{APP_NAME}: {'ON' if running else 'OFF'} | {primary_ip}:{cfg.port} | PIN {cfg.pin}"
-                )
-            except Exception:
-                pass
+        self._sync_tray_state(running, selected, primary_ip, cfg.port, cfg.pin)
 
     def _on_toggle_server(self) -> None:
         self.controller.toggle()
