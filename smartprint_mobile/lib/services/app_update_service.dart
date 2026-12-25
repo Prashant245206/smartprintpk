@@ -10,8 +10,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// Central version descriptor — keep synced with pubspec.yaml & android/app/build.gradle.
 class AppVersion {
-  static const String version = '3.4.0';
-  static const int buildNumber = 12;
+  static const String version = '3.4.1';
+  static const int buildNumber = 13;
   static const String display = '$version+$buildNumber';
 }
 
@@ -99,8 +99,35 @@ class AppUpdateInfo {
 class AppUpdateService {
   static const String latestReleaseApiUrl =
       'https://api.github.com/repos/Prashant245206/smartprintpk/releases/latest';
+  static const String latestReleaseWebUrl =
+      'https://github.com/Prashant245206/smartprintpk/releases/latest';
+  static const String releaseDownloadBaseUrl =
+      'https://github.com/Prashant245206/smartprintpk/releases/download';
   static const String _prefSkippedVersion = 'smartprint_skipped_update_version';
   static const String _prefAutoCheck = 'smartprint_auto_check_updates';
+
+  /// Parses GitHub `/releases/latest` HTML 302 Location header without hitting API rate limits.
+  static AppUpdateInfo? infoFromRedirectLocation(String location) {
+    final idx = location.indexOf('/releases/tag/');
+    if (idx == -1) return null;
+    var rawTag = location.substring(idx + '/releases/tag/'.length).trim();
+    final qIdx = rawTag.indexOf('?');
+    if (qIdx != -1) rawTag = rawTag.substring(0, qIdx);
+    final hIdx = rawTag.indexOf('#');
+    if (hIdx != -1) rawTag = rawTag.substring(0, hIdx);
+    if (rawTag.endsWith('/')) rawTag = rawTag.substring(0, rawTag.length - 1);
+    final cleanVersion = normalizeVersion(rawTag);
+    if (cleanVersion == null) return null;
+
+    return AppUpdateInfo(
+      version: cleanVersion,
+      tagName: rawTag,
+      title: 'smartprintpk $rawTag',
+      notes: 'Official $rawTag update is available. Tap Update Now to download and install.',
+      releaseUrl: 'https://github.com/Prashant245206/smartprintpk/releases/tag/$rawTag',
+      apkDownloadUrl: '$releaseDownloadBaseUrl/$rawTag/smartprintpk.apk',
+    );
+  }
 
   const AppUpdateService();
 
@@ -168,13 +195,18 @@ class AppUpdateService {
     await prefs.remove(_prefSkippedVersion);
   }
 
-  /// Queries GitHub's latest published release.
+  /// Queries GitHub's latest published release, falling back to non-API web redirect
+  /// whenever `api.github.com` hits carrier NAT 403/429 rate limits.
   /// Returns null cleanly when offline, on timeout, when already up to date,
   /// or when [ignoreSkipped] is false and the user skipped this version.
   Future<AppUpdateInfo?> checkForReleaseUpdate({
     bool ignoreSkipped = false,
     bool throwOnNetworkError = false,
   }) async {
+    Object? lastError;
+    AppUpdateInfo? info;
+    var resolvedCleanly = false;
+
     try {
       final resp = await http.get(
         Uri.parse(latestReleaseApiUrl),
@@ -182,40 +214,73 @@ class AppUpdateService {
           'Accept': 'application/vnd.github+json',
           'User-Agent': 'smartprintpk-mobile/${AppVersion.version}',
         },
-      ).timeout(const Duration(seconds: 8));
+      ).timeout(const Duration(seconds: 7));
 
       if (resp.statusCode == 404) {
-        // No releases published yet.
         return null;
       }
-      if (resp.statusCode != 200) {
-        if (throwOnNetworkError) {
-          throw Exception('GitHub returned HTTP ${resp.statusCode}');
+      if (resp.statusCode == 200) {
+        final decoded = jsonDecode(resp.body);
+        if (decoded is Map<String, dynamic>) {
+          info = AppUpdateInfo.fromGitHubJson(decoded);
+          resolvedCleanly = true;
         }
-        return null;
+      } else {
+        lastError = Exception('GitHub API returned HTTP ${resp.statusCode}');
       }
-
-      final decoded = jsonDecode(resp.body);
-      if (decoded is! Map<String, dynamic>) return null;
-
-      final info = AppUpdateInfo.fromGitHubJson(decoded);
-      if (info == null) return null;
-      if (!isNewerVersion(info.version, AppVersion.version)) return null;
-
-      if (Platform.isAndroid && (info.apkDownloadUrl == null || info.apkDownloadUrl!.isEmpty)) {
-        // Release exists but APK asset isn't attached yet (e.g. CI still building).
-        return null;
-      }
-
-      if (!ignoreSkipped) {
-        final skipped = await getSkippedVersion();
-        if (skipped == info.version) return null;
-      }
-
-      return info;
     } catch (e) {
-      if (throwOnNetworkError) rethrow;
+      lastError = e;
+    }
+
+    // Fallback when api.github.com returns 403 rate-limit (common on mobile NAT) or times out.
+    if (!resolvedCleanly) {
+      try {
+        final fallback = await _checkViaWebRedirect();
+        if (fallback != null) {
+          info = fallback;
+          resolvedCleanly = true;
+        }
+      } catch (e) {
+        lastError ??= e;
+      }
+    }
+
+    if (!resolvedCleanly) {
+      if (throwOnNetworkError && lastError != null) {
+        throw lastError;
+      }
       return null;
+    }
+
+    if (info == null) return null;
+    if (!isNewerVersion(info.version, AppVersion.version)) return null;
+
+    if (Platform.isAndroid && (info.apkDownloadUrl == null || info.apkDownloadUrl!.isEmpty)) {
+      return null;
+    }
+
+    if (!ignoreSkipped) {
+      final skipped = await getSkippedVersion();
+      if (skipped == info.version) return null;
+    }
+
+    return info;
+  }
+
+  Future<AppUpdateInfo?> _checkViaWebRedirect() async {
+    final client = http.Client();
+    try {
+      final req = http.Request('GET', Uri.parse(latestReleaseWebUrl));
+      req.followRedirects = false;
+      req.headers['User-Agent'] = 'smartprintpk-mobile/${AppVersion.version}';
+      final streamed = await client.send(req).timeout(const Duration(seconds: 7));
+      final loc = streamed.headers['location'];
+      if (loc != null && loc.isNotEmpty) {
+        return infoFromRedirectLocation(loc);
+      }
+      return null;
+    } finally {
+      client.close();
     }
   }
 

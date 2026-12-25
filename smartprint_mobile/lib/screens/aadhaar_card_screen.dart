@@ -217,61 +217,12 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
     return PdfPageFormat.a4;
   }
 
-  List<double> _previewColorMatrix() {
-    double effB = _brightness;
-    double effC = _contrast;
-    bool gray = _grayscalePrint;
-
-    switch (_filter) {
-      case ScanFilterMode.original:
-        break;
-      case ScanFilterMode.autoEnhance:
-        effB += 6.0;
-        effC *= 1.12;
-        break;
-      case ScanFilterMode.magicColor:
-        effB += 10.0;
-        effC *= 1.22;
-        break;
-      case ScanFilterMode.grayscale:
-        effB += 6.0;
-        effC *= 1.14;
-        gray = true;
-        break;
-      case ScanFilterMode.bwCrisp:
-        effB += 10.0;
-        effC *= 1.5;
-        gray = true;
-        break;
-      case ScanFilterMode.highContrast:
-        effB += 4.0;
-        effC *= 1.38;
-        break;
-      case ScanFilterMode.shadowReduction:
-        effB += 10.0;
-        effC *= 1.1;
-        break;
-    }
-
-    final translate = (128.0 * (1.0 - effC)) + (effB * 2.55);
-    if (gray) {
-      final r = 0.299 * effC;
-      final g = 0.587 * effC;
-      final b = 0.114 * effC;
-      return <double>[
-        r, g, b, 0, translate,
-        r, g, b, 0, translate,
-        r, g, b, 0, translate,
-        0, 0, 0, 1, 0,
-      ];
-    }
-    return <double>[
-      effC, 0, 0, 0, translate,
-      0, effC, 0, 0, translate,
-      0, 0, effC, 0, translate,
-      0, 0, 0, 1, 0,
-    ];
-  }
+  List<double> _previewColorMatrix() => ScannerService.previewColorMatrix(
+        filter: _filter,
+        brightness: _brightness,
+        contrast: _contrast,
+        forceGrayscale: _grayscalePrint,
+      );
 
   Future<void> _generateAndPrint() async {
     if (_frontFile == null && _backFile == null) {
@@ -609,9 +560,39 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
                           ],
                         ),
                       )
-                    : ColorFiltered(
-                        colorFilter: ColorFilter.matrix(_previewColorMatrix()),
-                        child: Image.file(file, fit: BoxFit.contain),
+                    : GestureDetector(
+                        onTap: !_busy ? () => _manualCropSide(isFront) : null,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            ColorFiltered(
+                              colorFilter: ColorFilter.matrix(_previewColorMatrix()),
+                              child: Image.file(file, fit: BoxFit.contain),
+                            ),
+                            Positioned(
+                              right: 6,
+                              bottom: 6,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withOpacity(0.62),
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.tune_rounded, size: 13, color: Colors.white),
+                                    SizedBox(width: 4),
+                                    Text(
+                                      'Crop • Tilt • Light',
+                                      style: TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w600),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
               ),
             ),
@@ -635,8 +616,8 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
                 ),
                 const SizedBox(width: 8),
                 IconButton.filledTonal(
-                  tooltip: 'Precision 4-corner crop',
-                  icon: const Icon(Icons.crop_free_rounded, size: 20),
+                  tooltip: 'Crop, fine-rotate tilt, brightness & filter',
+                  icon: const Icon(Icons.crop_rotate_rounded, size: 20),
                   onPressed: file != null && !_busy ? () => _manualCropSide(isFront) : null,
                 ),
               ],

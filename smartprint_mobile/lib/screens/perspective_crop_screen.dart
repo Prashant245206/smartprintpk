@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -42,6 +43,7 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
   final _scanner = ScannerService();
   final _imgTools = ImageToolsService();
 
+  late File _unrotatedFile;
   late File _workingFile;
   ui.Image? _decodedUiImage;
   DocumentQuad _quad = DocumentQuad.fullFrame;
@@ -50,6 +52,14 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
   NormPoint? _loupeFocus;
   late bool _rectLock;
   double? _activeAspect;
+  int _editorTab = 0; // 0 = Crop & Angle, 1 = Light & Filter
+  double _angleDeg = 0.0;
+  double _bakedAngleDeg = 0.0;
+  bool _draggingAngle = false;
+  bool _userMovedQuad = false;
+  ScanFilterMode _filter = ScanFilterMode.original;
+  double _brightness = 0.0;
+  double _contrast = 1.0;
   bool _detecting = false;
   bool _saving = false;
   bool _showWarpedPreview = false;
@@ -58,6 +68,7 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
   @override
   void initState() {
     super.initState();
+    _unrotatedFile = widget.imageFile;
     _workingFile = widget.imageFile;
     _rectLock = widget.lockRectangle || widget.forcedAspect != null;
     _activeAspect = widget.forcedAspect ?? (widget.preferCardAspect ? kIdCardAspect : null);
@@ -297,9 +308,15 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
       _warpedPreviewBytes = null;
     });
     try {
-      final rotated = await _imgTools.rotateImage(_workingFile, 90);
+      final rotated = await _imgTools.rotateImage(_unrotatedFile, 90);
       if (mounted) {
-        setState(() => _workingFile = rotated);
+        setState(() {
+          _unrotatedFile = rotated;
+          _workingFile = rotated;
+          _angleDeg = 0.0;
+          _bakedAngleDeg = 0.0;
+          _userMovedQuad = false;
+        });
         await _loadUiImage();
         await _runAutoDetect();
       }
@@ -308,11 +325,58 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
     }
   }
 
+  Future<void> _bakeStraightenAngle() async {
+    final targetAngle = _angleDeg;
+    if ((targetAngle - _bakedAngleDeg).abs() < 0.05) return;
+    setState(() {
+      _saving = true;
+      _showWarpedPreview = false;
+      _warpedPreviewBytes = null;
+    });
+    try {
+      final File updated;
+      if (targetAngle.abs() < 0.05) {
+        updated = _unrotatedFile;
+        _bakedAngleDeg = 0.0;
+      } else {
+        updated = await _scanner.rotateFreeAngleAndSave(_unrotatedFile, targetAngle);
+        _bakedAngleDeg = targetAngle;
+      }
+      if (mounted) {
+        setState(() => _workingFile = updated);
+        await _loadUiImage();
+        if (!_userMovedQuad && !widget.showPassportGuides) {
+          await _runAutoDetect();
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _resetEdits() async {
+    final angleChanged = _bakedAngleDeg.abs() >= 0.05 || _angleDeg.abs() >= 0.05;
+    setState(() {
+      _angleDeg = 0.0;
+      _bakedAngleDeg = 0.0;
+      _filter = ScanFilterMode.original;
+      _brightness = 0.0;
+      _contrast = 1.0;
+      _showWarpedPreview = false;
+      _warpedPreviewBytes = null;
+      if (angleChanged) _workingFile = _unrotatedFile;
+    });
+    if (angleChanged) {
+      await _loadUiImage();
+    }
+  }
+
   Future<void> _togglePreview() async {
     if (_showWarpedPreview) {
       setState(() => _showWarpedPreview = false);
       return;
     }
+    await _bakeStraightenAngle();
     setState(() => _saving = true);
     try {
       final warped = await _scanner.warpAndSave(
@@ -320,6 +384,9 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
         _quad.normalizedOrder(),
         maxDimension: 1400,
         forcedAspect: _activeAspect,
+        filter: _filter,
+        brightness: _brightness,
+        contrast: _contrast,
       );
       final bytes = await warped.readAsBytes();
       if (mounted) {
@@ -334,6 +401,7 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
   }
 
   Future<void> _applyAndReturn() async {
+    await _bakeStraightenAngle();
     setState(() => _saving = true);
     try {
       final out = await _scanner.warpAndSave(
@@ -341,6 +409,9 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
         _quad.normalizedOrder(),
         maxDimension: 2400,
         forcedAspect: _activeAspect,
+        filter: _filter,
+        brightness: _brightness,
+        contrast: _contrast,
       );
       if (mounted) Navigator.pop(context, out);
     } catch (e) {
@@ -418,7 +489,15 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
                                 activeEdge: _activeEdge,
                                 maxWidth: constraints.maxWidth,
                                 maxHeight: constraints.maxHeight,
+                                liveAngleRad: (_angleDeg - _bakedAngleDeg) * math.pi / 180.0,
+                                showHorizonGrid: _draggingAngle,
+                                colorMatrix: ScannerService.previewColorMatrix(
+                                  filter: _filter,
+                                  brightness: _brightness,
+                                  contrast: _contrast,
+                                ),
                                 onCornerDragStart: (i) => setState(() {
+                                  _userMovedQuad = true;
                                   _activeCorner = i;
                                   _loupeFocus = _quad.points[i];
                                 }),
@@ -427,13 +506,21 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
                                   _activeCorner = null;
                                   _loupeFocus = null;
                                 }),
-                                onEdgeDragStart: (e) => setState(() => _activeEdge = e),
+                                onEdgeDragStart: (e) => setState(() {
+                                  _userMovedQuad = true;
+                                  _activeEdge = e;
+                                }),
                                 onEdgeDragUpdate: _moveEdge,
                                 onEdgeDragEnd: () => setState(() {
                                   _activeEdge = null;
                                   _loupeFocus = null;
                                 }),
-                                onBoxDragUpdate: _rectLock ? _moveWholeQuad : null,
+                                onBoxDragUpdate: _rectLock
+                                    ? (dx, dy) {
+                                        _userMovedQuad = true;
+                                        _moveWholeQuad(dx, dy);
+                                      }
+                                    : null,
                                 showPassportGuides: widget.showPassportGuides,
                               );
                             },
@@ -468,45 +555,175 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
           SafeArea(
             top: false,
             child: Container(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
               color: const Color(0xFF0C1221),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (!_showWarpedPreview) ...[
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          if (widget.showPassportGuides) ...[
-                            _ratioChip('1.2×1.5 in', 1.2 / 1.5),
-                            const SizedBox(width: 6),
-                            _ratioChip('35×45 mm', 35.0 / 45.0),
-                            const SizedBox(width: 6),
-                            _ratioChip('2×2 in', 1.0),
-                            const SizedBox(width: 6),
-                            _ratioChip('Free', null),
-                          ] else ...[
-                            _ratioChip('Free', null),
-                            const SizedBox(width: 6),
-                            _ratioChip('6.7×2.23 Strip', kEAadhaarStripAspect),
-                            const SizedBox(width: 6),
-                            _ratioChip('ID Card', kIdCardAspect),
-                            const SizedBox(width: 6),
-                            _ratioChip('1.2×1.5 Photo', 1.2 / 1.5),
-                            const SizedBox(width: 6),
-                            _ratioChip('A4', 210.0 / 297.0),
-                          ],
-                        ],
-                      ),
+                    Row(
+                      children: [
+                        _dockTabChip(0, Icons.crop_rotate_rounded, 'Crop & Angle'),
+                        const SizedBox(width: 8),
+                        _dockTabChip(1, Icons.tune_rounded, 'Light & Filter'),
+                        const Spacer(),
+                        if (_angleDeg.abs() >= 0.05 ||
+                            _brightness.abs() >= 0.5 ||
+                            (_contrast - 1.0).abs() >= 0.01 ||
+                            _filter != ScanFilterMode.original)
+                          TextButton.icon(
+                            onPressed: _saving ? null : _resetEdits,
+                            style: TextButton.styleFrom(
+                              foregroundColor: Colors.amberAccent,
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                            ),
+                            icon: const Icon(Icons.restart_alt_rounded, size: 16),
+                            label: const Text('Reset', style: TextStyle(fontSize: 12)),
+                          ),
+                      ],
                     ),
                     const SizedBox(height: 8),
+                    if (_editorTab == 0) ...[
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            if (widget.showPassportGuides) ...[
+                              _ratioChip('1.2×1.5 in', 1.2 / 1.5),
+                              const SizedBox(width: 6),
+                              _ratioChip('35×45 mm', 35.0 / 45.0),
+                              const SizedBox(width: 6),
+                              _ratioChip('2×2 in', 1.0),
+                              const SizedBox(width: 6),
+                              _ratioChip('Free', null),
+                            ] else ...[
+                              _ratioChip('Free', null),
+                              const SizedBox(width: 6),
+                              _ratioChip('6.7×2.23 Strip', kEAadhaarStripAspect),
+                              const SizedBox(width: 6),
+                              _ratioChip('ID Card', kIdCardAspect),
+                              const SizedBox(width: 6),
+                              _ratioChip('1.2×1.5 Photo', 1.2 / 1.5),
+                              const SizedBox(width: 6),
+                              _ratioChip('A4', 210.0 / 297.0),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          const Icon(Icons.straighten_rounded, size: 16, color: Colors.white70),
+                          const SizedBox(width: 6),
+                          const Text(
+                            'Tilt',
+                            style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600),
+                          ),
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: _angleDeg.abs() >= 0.05
+                                  ? AppTheme.primaryLight.withOpacity(0.22)
+                                  : Colors.white10,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              '${_angleDeg >= 0 ? '+' : ''}${_angleDeg.toStringAsFixed(1)}°',
+                              style: TextStyle(
+                                color: _angleDeg.abs() >= 0.05 ? AppTheme.primaryLight : Colors.white70,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            child: SliderTheme(
+                              data: SliderTheme.of(context).copyWith(
+                                trackHeight: 2.5,
+                                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                                overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+                              ),
+                              child: Slider(
+                                value: _angleDeg,
+                                min: -45.0,
+                                max: 45.0,
+                                divisions: 180,
+                                activeColor: AppTheme.primaryLight,
+                                inactiveColor: Colors.white24,
+                                onChangeStart: (_) => setState(() => _draggingAngle = true),
+                                onChanged: (v) => setState(() => _angleDeg = v),
+                                onChangeEnd: (_) {
+                                  setState(() => _draggingAngle = false);
+                                  _bakeStraightenAngle();
+                                },
+                              ),
+                            ),
+                          ),
+                          if (_angleDeg.abs() >= 0.05)
+                            IconButton(
+                              tooltip: 'Zero angle (0°)',
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                              icon: const Icon(Icons.replay_rounded, size: 17, color: Colors.white70),
+                              onPressed: _saving
+                                  ? null
+                                  : () {
+                                      setState(() => _angleDeg = 0.0);
+                                      _bakeStraightenAngle();
+                                    },
+                            ),
+                        ],
+                      ),
+                    ] else ...[
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: ScanFilterMode.values.map((m) {
+                            final selected = _filter == m;
+                            return Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: ChoiceChip(
+                                label: Text(m.label, style: const TextStyle(fontSize: 11.5)),
+                                selected: selected,
+                                onSelected: (_) => setState(() {
+                                  _filter = m;
+                                  _showWarpedPreview = false;
+                                  _warpedPreviewBytes = null;
+                                }),
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      _compactSliderRow(
+                        icon: Icons.brightness_6_rounded,
+                        label: 'Bright',
+                        valueText: '${_brightness >= 0 ? '+' : ''}${_brightness.round()}',
+                        value: _brightness,
+                        min: -40.0,
+                        max: 40.0,
+                        onChanged: (v) => setState(() => _brightness = v),
+                      ),
+                      _compactSliderRow(
+                        icon: Icons.contrast_rounded,
+                        label: 'Contrast',
+                        valueText: '${_contrast.toStringAsFixed(2)}×',
+                        value: _contrast,
+                        min: 0.70,
+                        max: 1.80,
+                        onChanged: (v) => setState(() => _contrast = v),
+                      ),
+                    ],
                   ] else
                     const Text(
                       'Pinch to zoom preview • Tap "Edit Crop" to adjust',
                       style: TextStyle(color: Colors.white70, fontSize: 12),
                     ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 8),
                   Row(
                     children: [
                       Expanded(
@@ -537,6 +754,87 @@ class _PerspectiveCropScreenState extends State<PerspectiveCropScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _dockTabChip(int index, IconData icon, String label) {
+    final selected = _editorTab == index;
+    return InkWell(
+      borderRadius: BorderRadius.circular(18),
+      onTap: () => setState(() => _editorTab = index),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected ? AppTheme.primaryLight.withOpacity(0.20) : const Color(0xFF172033),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: selected ? AppTheme.primaryLight : Colors.white12,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 15, color: selected ? AppTheme.primaryLight : Colors.white70),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: TextStyle(
+                color: selected ? Colors.white : Colors.white70,
+                fontSize: 12,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _compactSliderRow({
+    required IconData icon,
+    required String label,
+    required String valueText,
+    required double value,
+    required double min,
+    required double max,
+    required ValueChanged<double> onChanged,
+  }) {
+    return Row(
+      children: [
+        Icon(icon, size: 15, color: Colors.white70),
+        const SizedBox(width: 6),
+        SizedBox(
+          width: 52,
+          child: Text(
+            label,
+            style: const TextStyle(color: Colors.white70, fontSize: 11.5, fontWeight: FontWeight.w600),
+          ),
+        ),
+        SizedBox(
+          width: 44,
+          child: Text(
+            valueText,
+            style: const TextStyle(color: AppTheme.primaryLight, fontSize: 11.5, fontWeight: FontWeight.w700),
+          ),
+        ),
+        Expanded(
+          child: SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: 2.5,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6.5),
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 13),
+            ),
+            child: Slider(
+              value: value.clamp(min, max),
+              min: min,
+              max: max,
+              activeColor: AppTheme.primaryLight,
+              inactiveColor: Colors.white24,
+              onChanged: onChanged,
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -591,6 +889,9 @@ class _InteractiveQuadCanvas extends StatelessWidget {
   final VoidCallback onEdgeDragEnd;
   final void Function(double dxNorm, double dyNorm)? onBoxDragUpdate;
   final bool showPassportGuides;
+  final double liveAngleRad;
+  final bool showHorizonGrid;
+  final List<double> colorMatrix;
 
   const _InteractiveQuadCanvas({
     required this.imageFile,
@@ -608,6 +909,9 @@ class _InteractiveQuadCanvas extends StatelessWidget {
     required this.onEdgeDragEnd,
     this.onBoxDragUpdate,
     this.showPassportGuides = false,
+    this.liveAngleRad = 0.0,
+    this.showHorizonGrid = false,
+    required this.colorMatrix,
   });
 
   @override
@@ -630,7 +934,17 @@ class _InteractiveQuadCanvas extends StatelessWidget {
       child: Stack(
         clipBehavior: Clip.none,
         children: [
-          Positioned.fill(child: Image.file(imageFile, fit: BoxFit.fill)),
+          Positioned.fill(
+            child: ClipRect(
+              child: ColorFiltered(
+                colorFilter: ColorFilter.matrix(colorMatrix),
+                child: Transform.rotate(
+                  angle: liveAngleRad,
+                  child: Image.file(imageFile, fit: BoxFit.fill),
+                ),
+              ),
+            ),
+          ),
           Positioned.fill(
             child: GestureDetector(
               behavior: HitTestBehavior.translucent,
@@ -638,7 +952,11 @@ class _InteractiveQuadCanvas extends StatelessWidget {
                   ? (d) => onBoxDragUpdate!(d.delta.dx / renderW, d.delta.dy / renderH)
                   : null,
               child: CustomPaint(
-                painter: _QuadOverlayPainter(pts, showPassportGuides: showPassportGuides),
+                painter: _QuadOverlayPainter(
+                  pts,
+                  showPassportGuides: showPassportGuides,
+                  showHorizonGrid: showHorizonGrid,
+                ),
               ),
             ),
           ),
@@ -726,10 +1044,25 @@ class _InteractiveQuadCanvas extends StatelessWidget {
 class _QuadOverlayPainter extends CustomPainter {
   final List<Offset> pts;
   final bool showPassportGuides;
-  _QuadOverlayPainter(this.pts, {this.showPassportGuides = false});
+  final bool showHorizonGrid;
+  _QuadOverlayPainter(
+    this.pts, {
+    this.showPassportGuides = false,
+    this.showHorizonGrid = false,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (showHorizonGrid) {
+      final horizonPaint = Paint()
+        ..color = Colors.cyanAccent.withOpacity(0.38)
+        ..strokeWidth = 0.8;
+      for (var i = 1; i < 8; i++) {
+        final f = i / 8.0;
+        canvas.drawLine(Offset(0, size.height * f), Offset(size.width, size.height * f), horizonPaint);
+        canvas.drawLine(Offset(size.width * f, 0), Offset(size.width * f, size.height), horizonPaint);
+      }
+    }
     final path = Path()
       ..moveTo(pts[0].dx, pts[0].dy)
       ..lineTo(pts[1].dx, pts[1].dy)

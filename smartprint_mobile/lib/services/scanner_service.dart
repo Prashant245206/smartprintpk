@@ -468,25 +468,53 @@ List<double> _detectQuadWorker(_DetectQuadRequest req) {
   return [q.tl.x, q.tl.y, q.tr.x, q.tr.y, q.br.x, q.br.y, q.bl.x, q.bl.y, q.confidence];
 }
 
+class _FreeRotateRequest {
+  final String inputPath;
+  final String outputPath;
+  final double angleDeg;
+  const _FreeRotateRequest(this.inputPath, this.outputPath, this.angleDeg);
+}
+
+void _freeRotateWorker(_FreeRotateRequest req) {
+  final raw = File(req.inputPath).readAsBytesSync();
+  final decoded = img.decodeImage(raw);
+  if (decoded == null) throw StateError('Unable to decode image.');
+  final baked = img.bakeOrientation(decoded);
+  final rotated = CvEngine.rotateFreeAngle(baked, req.angleDeg);
+  File(req.outputPath).writeAsBytesSync(img.encodeJpg(rotated, quality: 95));
+}
+
 class _WarpSaveRequest {
   final String inputPath;
   final String outputPath;
   final List<double> quadCoords;
   final int maxDimension;
   final double? forcedAspect;
+  final double angleDeg;
+  final ScanFilterMode filter;
+  final double brightness;
+  final double contrast;
   const _WarpSaveRequest(
     this.inputPath,
     this.outputPath,
     this.quadCoords,
     this.maxDimension,
-    this.forcedAspect,
-  );
+    this.forcedAspect, {
+    this.angleDeg = 0.0,
+    this.filter = ScanFilterMode.original,
+    this.brightness = 0.0,
+    this.contrast = 1.0,
+  });
 }
 
 void _warpSaveWorker(_WarpSaveRequest req) {
   final raw = File(req.inputPath).readAsBytesSync();
   final decoded = img.decodeImage(raw);
   if (decoded == null) throw StateError('Unable to decode image.');
+  var work = img.bakeOrientation(decoded);
+  if (req.angleDeg.abs() >= 0.05) {
+    work = CvEngine.rotateFreeAngle(work, req.angleDeg);
+  }
   final c = req.quadCoords;
   final q = DocumentQuad(
     tl: NormPoint(c[0], c[1]),
@@ -494,17 +522,97 @@ void _warpSaveWorker(_WarpSaveRequest req) {
     br: NormPoint(c[4], c[5]),
     bl: NormPoint(c[6], c[7]),
   );
-  final warped = CvEngine.warpPerspective(
-    decoded,
+  var outImg = CvEngine.warpPerspective(
+    work,
     q,
     maxDimension: req.maxDimension,
     forcedAspect: req.forcedAspect,
   );
-  File(req.outputPath).writeAsBytesSync(img.encodeJpg(warped, quality: 94));
+  final hasAdjustments = req.filter != ScanFilterMode.original ||
+      req.brightness.abs() > 0.5 ||
+      (req.contrast - 1.0).abs() > 0.01;
+  if (hasAdjustments) {
+    outImg = _applyEnhancements(
+      outImg,
+      filter: req.filter,
+      brightness: req.brightness,
+      contrast: req.contrast,
+      sharpness: 0.0,
+      exposure: 0.0,
+      noiseReduction: 0.0,
+      autoCropCard: false,
+      detectPerspective: false,
+      manualQuad: null,
+      maxDimension: req.maxDimension,
+    );
+  }
+  File(req.outputPath).writeAsBytesSync(img.encodeJpg(outImg, quality: 94));
 }
 
 class ScannerService {
   final _uuid = const Uuid();
+
+  /// Shared 4x5 preview color matrix matching [_applyEnhancements] for WYSIWYG Flutter rendering.
+  static List<double> previewColorMatrix({
+    required ScanFilterMode filter,
+    required double brightness,
+    required double contrast,
+    bool forceGrayscale = false,
+  }) {
+    var effB = brightness;
+    var effC = contrast;
+    var gray = forceGrayscale;
+
+    switch (filter) {
+      case ScanFilterMode.original:
+        break;
+      case ScanFilterMode.autoEnhance:
+        effB += 8.0;
+        effC *= 1.18;
+        break;
+      case ScanFilterMode.magicColor:
+        effB += 12.0;
+        effC *= 1.28;
+        break;
+      case ScanFilterMode.grayscale:
+        effB += 6.0;
+        effC *= 1.15;
+        gray = true;
+        break;
+      case ScanFilterMode.bwCrisp:
+        effB += 12.0;
+        effC *= 1.65;
+        gray = true;
+        break;
+      case ScanFilterMode.highContrast:
+        effB += 4.0;
+        effC *= 1.48;
+        break;
+      case ScanFilterMode.shadowReduction:
+        effB += 6.0;
+        effC *= 1.12;
+        break;
+    }
+
+    final translate = (128.0 * (1.0 - effC)) + (effB * 2.55);
+    if (gray) {
+      final r = 0.299 * effC;
+      final g = 0.587 * effC;
+      final b = 0.114 * effC;
+      return <double>[
+        r, g, b, 0, translate,
+        r, g, b, 0, translate,
+        r, g, b, 0, translate,
+        0, 0, 0, 1, 0,
+      ];
+    }
+    return <double>[
+      effC, 0, 0, 0, translate,
+      0, effC, 0, 0, translate,
+      0, 0, effC, 0, translate,
+      0, 0, 0, 1, 0,
+    ];
+  }
 
   /// Runs on-device Sobel + contrast document/card 4-corner detection off the UI thread.
   Future<DocumentQuad> detectQuad(File file, {bool preferCardAspect = false}) async {
@@ -518,12 +626,25 @@ class ScannerService {
     );
   }
 
-  /// Warps an image using the given 4-corner quad and writes a straightened JPEG to temp storage.
+  /// Rotates an image by an arbitrary angle (e.g. -45..+45 deg) off the UI thread.
+  Future<File> rotateFreeAngleAndSave(File input, double angleDeg) async {
+    if (angleDeg.abs() < 0.05) return input;
+    final dir = await getTemporaryDirectory();
+    final outPath = p.join(dir.path, 'smartprint_rot_${_uuid.v4().substring(0, 8)}.jpg');
+    await Isolate.run(() => _freeRotateWorker(_FreeRotateRequest(input.path, outPath, angleDeg)));
+    return File(outPath);
+  }
+
+  /// Warps an image using the given 4-corner quad (plus optional straighten angle and light/filter edits).
   Future<File> warpAndSave(
     File input,
     DocumentQuad quad, {
     int maxDimension = 2200,
     double? forcedAspect,
+    double angleDeg = 0.0,
+    ScanFilterMode filter = ScanFilterMode.original,
+    double brightness = 0.0,
+    double contrast = 1.0,
   }) async {
     final dir = await getTemporaryDirectory();
     final outPath = p.join(dir.path, 'smartprint_warp_${_uuid.v4().substring(0, 8)}.jpg');
@@ -539,6 +660,10 @@ class ScannerService {
           coords,
           maxDimension,
           forcedAspect,
+          angleDeg: angleDeg,
+          filter: filter,
+          brightness: brightness,
+          contrast: contrast,
         )));
     return File(outPath);
   }

@@ -64,4 +64,23 @@ void main() {
     expect(official.apkSizeLabel, '43.6 MB');
     expect(official.notes, contains('Faster scanning'));
   });
+
+  test('AppUpdateService.infoFromRedirectLocation parses GitHub release redirect cleanly', () {
+    final info = AppUpdateService.infoFromRedirectLocation(
+      'https://github.com/Prashant245206/smartprintpk/releases/tag/v3.4.1',
+    );
+    expect(info, isNotNull);
+    expect(info!.version, '3.4.1');
+    expect(info.tagName, 'v3.4.1');
+    expect(
+      info.apkDownloadUrl,
+      'https://github.com/Prashant245206/smartprintpk/releases/download/v3.4.1/smartprintpk.apk',
+    );
+
+    final rel = AppUpdateService.infoFromRedirectLocation('/Prashant245206/smartprintpk/releases/tag/v3.5.0?ref=mobile');
+    expect(rel, isNotNull);
+    expect(rel!.version, '3.5.0');
+
+    expect(AppUpdateService.infoFromRedirectLocation('https://github.com/Prashant245206/smartprintpk'), isNull);
+  });
 }

@@ -616,4 +616,60 @@ class CvEngine {
         0.25;
     return (1.0 - (avgDist / 0.08)).clamp(0.0, 1.0);
   }
+
+  /// Arbitrary fine-angle clockwise rotation with bilinear interpolation and crisp white border fill.
+  static img.Image rotateFreeAngle(img.Image src, double angleDeg) {
+    if (angleDeg.abs() < 0.05) return src;
+    final w = src.width;
+    final h = src.height;
+    final rad = angleDeg * math.pi / 180.0;
+    final cosA = math.cos(rad);
+    final sinA = math.sin(rad);
+
+    final outW = (w * cosA.abs() + h * sinA.abs()).ceil().clamp(1, 4800);
+    final outH = (w * sinA.abs() + h * cosA.abs()).ceil().clamp(1, 4800);
+
+    final out = img.Image(width: outW, height: outH);
+    final scx = (w - 1) * 0.5;
+    final scy = (h - 1) * 0.5;
+    final dcx = (outW - 1) * 0.5;
+    final dcy = (outH - 1) * 0.5;
+
+    for (int y = 0; y < outH; y++) {
+      final dy = y - dcy;
+      for (int x = 0; x < outW; x++) {
+        final dx = x - dcx;
+        final sx = dx * cosA + dy * sinA + scx;
+        final sy = -dx * sinA + dy * cosA + scy;
+
+        if (sx < 0 || sx > w - 1 || sy < 0 || sy > h - 1) {
+          out.setPixelRgba(x, y, 255, 255, 255, 255);
+          continue;
+        }
+
+        final x0 = sx.floor().clamp(0, w - 1);
+        final y0 = sy.floor().clamp(0, h - 1);
+        final x1 = math.min(w - 1, x0 + 1);
+        final y1 = math.min(h - 1, y0 + 1);
+        final fx = sx - x0;
+        final fy = sy - y0;
+
+        final p00 = src.getPixel(x0, y0);
+        final p10 = src.getPixel(x1, y0);
+        final p01 = src.getPixel(x0, y1);
+        final p11 = src.getPixel(x1, y1);
+
+        final w00 = (1 - fx) * (1 - fy);
+        final w10 = fx * (1 - fy);
+        final w01 = (1 - fx) * fy;
+        final w11 = fx * fy;
+
+        final r = (p00.r * w00 + p10.r * w10 + p01.r * w01 + p11.r * w11).round().clamp(0, 255);
+        final g = (p00.g * w00 + p10.g * w10 + p01.g * w01 + p11.g * w11).round().clamp(0, 255);
+        final b = (p00.b * w00 + p10.b * w10 + p01.b * w01 + p11.b * w11).round().clamp(0, 255);
+        out.setPixelRgba(x, y, r, g, b, 255);
+      }
+    }
+    return out;
+  }
 }

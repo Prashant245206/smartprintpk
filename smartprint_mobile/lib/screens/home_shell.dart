@@ -18,14 +18,17 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   int _index = 0;
-  bool _updateChecked = false;
+  bool _updateCheckInFlight = false;
+  bool _updateDialogShown = false;
+  bool _lastCheckSucceeded = false;
+  DateTime? _lastUpdateCheckAt;
   final _updateService = const AppUpdateService();
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    Future.delayed(const Duration(milliseconds: 2500), _checkForReleaseUpdate);
+    Future.delayed(const Duration(milliseconds: 1800), _checkForReleaseUpdate);
   }
 
   @override
@@ -38,18 +41,38 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
       context.read<AppState>().refreshConnectionAndJobs(silent: true);
+      final stale = _lastUpdateCheckAt == null ||
+          DateTime.now().difference(_lastUpdateCheckAt!).inMinutes >= 10;
+      if (!_updateDialogShown && (!_lastCheckSucceeded || stale)) {
+        _checkForReleaseUpdate();
+      }
     }
   }
 
   Future<void> _checkForReleaseUpdate() async {
-    if (_updateChecked || !mounted) return;
-    _updateChecked = true;
-    final enabled = await _updateService.isAutoCheckEnabled();
-    if (!enabled || !mounted) return;
+    if (_updateCheckInFlight || _updateDialogShown || !mounted) return;
+    _updateCheckInFlight = true;
+    _lastUpdateCheckAt = DateTime.now();
+    try {
+      final enabled = await _updateService.isAutoCheckEnabled();
+      if (!enabled || !mounted) {
+        _lastCheckSucceeded = true;
+        return;
+      }
 
-    final info = await _updateService.checkForReleaseUpdate();
-    if (info == null || !mounted) return;
-    await AppUpdateDialog.show(context, info, service: _updateService);
+      try {
+        final info = await _updateService.checkForReleaseUpdate(throwOnNetworkError: true);
+        _lastCheckSucceeded = true;
+        if (info == null || !mounted) return;
+        _updateDialogShown = true;
+        await AppUpdateDialog.show(context, info, service: _updateService);
+      } catch (_) {
+        // Offline or network hiccup — allow retry on next app resume.
+        _lastCheckSucceeded = false;
+      }
+    } finally {
+      _updateCheckInFlight = false;
+    }
   }
 
   void _jumpTo(int i) => setState(() => _index = i.clamp(0, 3));

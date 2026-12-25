@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:smartprint_mobile/models/document_item.dart';
 import 'package:smartprint_mobile/models/printer_info.dart';
 import 'package:smartprint_mobile/services/ai_photo_service.dart';
@@ -203,5 +204,31 @@ void main() {
       alignTop: false,
     );
     expect(centerPlan.sheets.first.first.yMm, greaterThan(50.0));
+  });
+
+  test('CvEngine.rotateFreeAngle rotates cleanly with expanded white-filled corners', () {
+    final src = img.Image(width: 80, height: 40);
+    for (final px in src) {
+      px.r = 20;
+      px.g = 40;
+      px.b = 120;
+      px.a = 255;
+    }
+
+    final same = CvEngine.rotateFreeAngle(src, 0.01);
+    expect(same.width, 80);
+    expect(same.height, 40);
+
+    final rot = CvEngine.rotateFreeAngle(src, 15.0);
+    expect(rot.width, greaterThan(80));
+    expect(rot.height, greaterThan(40));
+
+    final corner = rot.getPixel(0, 0);
+    expect(corner.r, 255);
+    expect(corner.g, 255);
+    expect(corner.b, 255);
+
+    final center = rot.getPixel(rot.width ~/ 2, rot.height ~/ 2);
+    expect(center.b, greaterThan(100));
   });
 }
