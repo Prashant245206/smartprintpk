@@ -274,21 +274,24 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
   }
 
   Future<void> _generateAndPrint() async {
-    if (_frontFile == null || _backFile == null) {
+    if (_frontFile == null && _backFile == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please upload both Front and Back images.')),
+        const SnackBar(content: Text('Please upload at least one card image (Front or Back).')),
       );
       return;
     }
+    final singleSide = (_frontFile != null) ^ (_backFile != null);
     setState(() {
       _busy = true;
-      _statusMsg = 'Arranging both sides locally at exact ratio...';
+      _statusMsg = singleSide
+          ? 'Preparing single-side card at exact ID size...'
+          : 'Arranging both sides locally at exact ratio...';
     });
     try {
       final effScale = _scaleMode == 'custom' ? _cardScale : 1.0;
       final pdfFile = await _scanner.buildAadhaarPdf(
-        frontFile: _frontFile!,
-        backFile: _backFile!,
+        frontFile: _frontFile,
+        backFile: _backFile,
         filter: _filter,
         brightness: _brightness,
         contrast: _contrast,
@@ -388,7 +391,11 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
     double cw = kIdCardWidthMm * mmToPx * effScale;
     double ch = kIdCardHeightMm * mmToPx * effScale;
 
-    final pairHorizontal = _layout != IdCardLayout.stackedCenter;
+    final hasSingleOnly = (_frontFile != null) ^ (_backFile != null);
+    final singleFile = _frontFile ?? _backFile;
+    final singleLabel = _frontFile != null ? 'FRONT' : 'BACK';
+
+    final pairHorizontal = !hasSingleOnly && _layout != IdCardLayout.stackedCenter;
     if (pairHorizontal && (cw * 2 + gapPx > availW || _scaleMode == 'fit')) {
       final maxW = math.max(10.0, (availW - gapPx) * 0.5);
       if (_scaleMode == 'fit' || maxW < cw) {
@@ -396,37 +403,54 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
         cw *= s;
         ch = cw / kIdCardAspect;
       }
-    } else if (!pairHorizontal && (ch * 2 + gapPx > availH || _scaleMode == 'fit')) {
+    } else if (!hasSingleOnly && !pairHorizontal && (ch * 2 + gapPx > availH || _scaleMode == 'fit')) {
       final s = math.min((availH - gapPx) * 0.5 / ch, availW / cw);
+      if (_scaleMode == 'fit' || s < 1.0) {
+        cw *= s;
+        ch = cw / kIdCardAspect;
+      }
+    } else if (hasSingleOnly && (cw > availW || _scaleMode == 'fit')) {
+      final s = math.min(availW / cw, availH / ch);
       if (_scaleMode == 'fit' || s < 1.0) {
         cw *= s;
         ch = cw / kIdCardAspect;
       }
     }
 
+    Widget previewRow(double w, double h) {
+      if (hasSingleOnly) {
+        return _cardPreviewBox(singleFile, singleLabel, w, h);
+      }
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _cardPreviewBox(_frontFile, 'FRONT', w, h),
+          SizedBox(width: gapPx),
+          _cardPreviewBox(_backFile, 'BACK', w, h),
+        ],
+      );
+    }
+
     Widget content;
     switch (_layout) {
       case IdCardLayout.sideBySide:
-        content = Center(
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _cardPreviewBox(_frontFile, 'FRONT', cw, ch),
-              SizedBox(width: gapPx),
-              _cardPreviewBox(_backFile, 'BACK', cw, ch),
-            ],
-          ),
-        );
+        content = Center(child: previewRow(cw, ch));
         break;
       case IdCardLayout.stackedCenter:
-        content = Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _cardPreviewBox(_frontFile, 'FRONT', cw, ch),
-              SizedBox(height: gapPx),
-              _cardPreviewBox(_backFile, 'BACK', cw, ch),
-            ],
+        content = Align(
+          alignment: Alignment.topCenter,
+          child: Padding(
+            padding: const EdgeInsets.only(top: 5),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: hasSingleOnly
+                  ? [_cardPreviewBox(singleFile, singleLabel, cw, ch)]
+                  : [
+                      _cardPreviewBox(_frontFile, 'FRONT', cw, ch),
+                      SizedBox(height: gapPx),
+                      _cardPreviewBox(_backFile, 'BACK', cw, ch),
+                    ],
+            ),
           ),
         );
         break;
@@ -434,61 +458,34 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
         content = Align(
           alignment: Alignment.topCenter,
           child: Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _cardPreviewBox(_frontFile, 'FRONT', cw, ch),
-                SizedBox(width: gapPx),
-                _cardPreviewBox(_backFile, 'BACK', cw, ch),
-              ],
-            ),
+            padding: const EdgeInsets.only(top: 5),
+            child: previewRow(cw, ch),
           ),
         );
         break;
       case IdCardLayout.customPosition:
-        final ox = (_customOffsetXMm * mmToPx).clamp(0.0, math.max(0.0, availW - (cw * 2 + gapPx))).toDouble();
+        final totalW = hasSingleOnly ? cw : (cw * 2 + gapPx);
+        final ox = (_customOffsetXMm * mmToPx).clamp(0.0, math.max(0.0, availW - totalW)).toDouble();
         final oy = (_customOffsetYMm * mmToPx).clamp(0.0, math.max(0.0, availH - ch)).toDouble();
         content = Stack(
           children: [
-            Positioned(
-              left: ox,
-              top: oy,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _cardPreviewBox(_frontFile, 'FRONT', cw, ch),
-                  SizedBox(width: gapPx),
-                  _cardPreviewBox(_backFile, 'BACK', cw, ch),
-                ],
-              ),
-            ),
+            Positioned(left: ox, top: oy, child: previewRow(cw, ch)),
           ],
         );
         break;
       case IdCardLayout.multi2Sets:
-        content = Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _cardPreviewBox(_frontFile, 'FRONT', cw, ch),
-                  SizedBox(width: gapPx),
-                  _cardPreviewBox(_backFile, 'BACK', cw, ch),
-                ],
-              ),
-              SizedBox(height: math.max(gapPx, 8)),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _cardPreviewBox(_frontFile, 'FRONT', cw, ch),
-                  SizedBox(width: gapPx),
-                  _cardPreviewBox(_backFile, 'BACK', cw, ch),
-                ],
-              ),
-            ],
+        content = Align(
+          alignment: Alignment.topCenter,
+          child: Padding(
+            padding: const EdgeInsets.only(top: 5),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                previewRow(cw, ch),
+                SizedBox(height: math.max(gapPx, 8)),
+                previewRow(cw, ch),
+              ],
+            ),
           ),
         );
         break;
@@ -496,20 +493,17 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
         final maxCellH = math.max(8.0, (availH - gapPx * 3) / 4.0);
         final sw = math.min(cw * 0.96, maxCellH * kIdCardAspect);
         final sh = sw / kIdCardAspect;
-        content = Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: List.generate(
-              4,
-              (i) => Padding(
-                padding: EdgeInsets.only(bottom: i < 3 ? gapPx : 0),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _cardPreviewBox(_frontFile, 'FRONT', sw, sh),
-                    SizedBox(width: gapPx),
-                    _cardPreviewBox(_backFile, 'BACK', sw, sh),
-                  ],
+        content = Align(
+          alignment: Alignment.topCenter,
+          child: Padding(
+            padding: const EdgeInsets.only(top: 5),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: List.generate(
+                4,
+                (i) => Padding(
+                  padding: EdgeInsets.only(bottom: i < 3 ? gapPx : 0),
+                  child: previewRow(sw, sh),
                 ),
               ),
             ),
@@ -551,11 +545,11 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
             Row(
               children: [
                 Text(
-                  isFront ? 'Front Side of Aadhaar' : 'Back Side of Aadhaar',
-                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+                  isFront ? 'Front Side (Aadhaar / PAN / ID)' : 'Back Side (Optional for PAN)',
+                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5),
                 ),
                 const Spacer(),
-                if (file != null)
+                if (file != null) ...[
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -575,6 +569,21 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
                       ),
                     ],
                   ),
+                  IconButton(
+                    tooltip: 'Remove side',
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    onPressed: () => setState(() {
+                      if (isFront) {
+                        _frontFile = null;
+                        _frontAutoCropped = false;
+                      } else {
+                        _backFile = null;
+                        _backAutoCropped = false;
+                      }
+                    }),
+                  ),
+                ],
               ],
             ),
             const SizedBox(height: 10),
@@ -640,12 +649,13 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final ready = _frontFile != null && _backFile != null;
+    final bothReady = _frontFile != null && _backFile != null;
+    final canPrint = _frontFile != null || _backFile != null;
     final theme = Theme.of(context);
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Aadhaar Print'),
+        title: const Text('Aadhaar & PAN Print'),
         actions: [
           IconButton(
             tooltip: 'Open e-Aadhaar PDF',
@@ -654,7 +664,7 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
               MaterialPageRoute(builder: (_) => const EAadhaarScreen()),
             ),
           ),
-          if (ready)
+          if (bothReady)
             IconButton(
               tooltip: 'Swap Front & Back',
               icon: const Icon(Icons.swap_horiz_rounded),
@@ -913,10 +923,14 @@ class _AadhaarCardScreenState extends State<AadhaarCardScreen> {
 
           FilledButton.icon(
             style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 16)),
-            onPressed: _busy || !ready ? null : _generateAndPrint,
+            onPressed: _busy || !canPrint ? null : _generateAndPrint,
             icon: const Icon(Icons.print_rounded),
             label: Text(
-              _busy ? 'Preparing Print PDF...' : 'Preview & Print Both Sides',
+              _busy
+                  ? 'Preparing Print PDF...'
+                  : bothReady
+                      ? 'Preview & Print Both Sides'
+                      : 'Preview & Print Single Side (PAN / ID)',
               style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
             ),
           ),

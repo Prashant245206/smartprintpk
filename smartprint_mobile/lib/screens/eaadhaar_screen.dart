@@ -357,10 +357,14 @@ class _EAadhaarScreenState extends State<EAadhaarScreen> {
           build: (_) {
             switch (_separateLayout) {
               case IdCardLayout.stackedCenter:
-                return pw.Center(
-                  child: pw.Column(
-                    mainAxisSize: pw.MainAxisSize.min,
-                    children: [cardBox(fImg), pw.SizedBox(height: gapPt), cardBox(bImg)],
+                return pw.Align(
+                  alignment: pw.Alignment.topCenter,
+                  child: pw.Padding(
+                    padding: const pw.EdgeInsets.only(top: 10),
+                    child: pw.Column(
+                      mainAxisSize: pw.MainAxisSize.min,
+                      children: [cardBox(fImg), pw.SizedBox(height: gapPt), cardBox(bImg)],
+                    ),
                   ),
                 );
               case IdCardLayout.stackedTop:
@@ -557,14 +561,18 @@ class _EAadhaarScreenState extends State<EAadhaarScreen> {
                                         ),
                                       )
                                     : _separateLayout == IdCardLayout.stackedCenter
-                                        ? Center(
-                                            child: Column(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                stripBox(_frontCrop!, kIdCardWidthMm, kIdCardHeightMm),
-                                                SizedBox(height: 8 * mm),
-                                                stripBox(_backCrop!, kIdCardWidthMm, kIdCardHeightMm),
-                                              ],
+                                        ? Align(
+                                            alignment: Alignment.topCenter,
+                                            child: Padding(
+                                              padding: EdgeInsets.only(top: 3.5 * mm),
+                                              child: Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  stripBox(_frontCrop!, kIdCardWidthMm, kIdCardHeightMm),
+                                                  SizedBox(height: 8 * mm),
+                                                  stripBox(_backCrop!, kIdCardWidthMm, kIdCardHeightMm),
+                                                ],
+                                              ),
                                             ),
                                           )
                                         : Align(

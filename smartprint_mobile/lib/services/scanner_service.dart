@@ -666,8 +666,8 @@ class ScannerService {
   /// Generates an exact-scale PDF placing Front & Back Aadhaar/ID Card sides
   /// cleanly on one page with strict CR80 aspect ratio (no stretching/distortion).
   Future<File> buildAadhaarPdf({
-    required File frontFile,
-    required File backFile,
+    File? frontFile,
+    File? backFile,
     required ScanFilterMode filter,
     required double brightness,
     required double contrast,
@@ -686,37 +686,48 @@ class ScannerService {
     DocumentQuad? frontQuad,
     DocumentQuad? backQuad,
   }) async {
+    if (frontFile == null && backFile == null) {
+      throw StateError('Upload at least one card side (Front or Back).');
+    }
+
     final effectiveFilter = forceGrayscale &&
             filter != ScanFilterMode.grayscale &&
             filter != ScanFilterMode.bwCrisp
         ? ScanFilterMode.grayscale
         : filter;
 
-    final frontBytes = await processImageBytes(
-      frontFile,
-      filter: effectiveFilter,
-      brightness: brightness,
-      contrast: contrast,
-      autoCropCard: autoCropCard,
-      detectPerspective: autoCropCard && frontQuad == null,
-      manualQuad: frontQuad,
-      maxDimension: 2000,
-      jpegQuality: 94,
-    );
-    final backBytes = await processImageBytes(
-      backFile,
-      filter: effectiveFilter,
-      brightness: brightness,
-      contrast: contrast,
-      autoCropCard: autoCropCard,
-      detectPerspective: autoCropCard && backQuad == null,
-      manualQuad: backQuad,
-      maxDimension: 2000,
-      jpegQuality: 94,
-    );
+    final cards = <pw.MemoryImage>[];
+    if (frontFile != null) {
+      final frontBytes = await processImageBytes(
+        frontFile,
+        filter: effectiveFilter,
+        brightness: brightness,
+        contrast: contrast,
+        autoCropCard: autoCropCard,
+        detectPerspective: autoCropCard && frontQuad == null,
+        manualQuad: frontQuad,
+        maxDimension: 2000,
+        jpegQuality: 94,
+      );
+      cards.add(pw.MemoryImage(frontBytes));
+    }
+    if (backFile != null) {
+      final backBytes = await processImageBytes(
+        backFile,
+        filter: effectiveFilter,
+        brightness: brightness,
+        contrast: contrast,
+        autoCropCard: autoCropCard,
+        detectPerspective: autoCropCard && backQuad == null,
+        manualQuad: backQuad,
+        maxDimension: 2000,
+        jpegQuality: 94,
+      );
+      cards.add(pw.MemoryImage(backBytes));
+    }
 
-    final fImg = pw.MemoryImage(frontBytes);
-    final bImg = pw.MemoryImage(backBytes);
+    final fImg = cards.first;
+    final bImg = cards.length > 1 ? cards[1] : null;
 
     final pageFormat = landscape ? baseFormat.landscape : baseFormat.portrait;
     final marginPt = marginMm * PdfPageFormat.mm;
@@ -727,12 +738,12 @@ class ScannerService {
     double cardW = kIdCardWidthMm * PdfPageFormat.mm * cardScale;
     double cardH = kIdCardHeightMm * PdfPageFormat.mm * cardScale;
 
-    // Fit cleanly without distorting aspect ratio if fitToPage or side-by-side overflows A5/custom
-    final pairHorizontal = layout == IdCardLayout.sideBySide ||
-        layout == IdCardLayout.stackedTop ||
-        layout == IdCardLayout.multi2Sets ||
-        layout == IdCardLayout.multi4Sets ||
-        layout == IdCardLayout.customPosition;
+    final pairHorizontal = bImg != null &&
+        (layout == IdCardLayout.sideBySide ||
+            layout == IdCardLayout.stackedTop ||
+            layout == IdCardLayout.multi2Sets ||
+            layout == IdCardLayout.multi4Sets ||
+            layout == IdCardLayout.customPosition);
 
     if (pairHorizontal && (cardW * 2 + gapPt > availW || fitToPage)) {
       final maxW = (availW - gapPt) * 0.5;
@@ -741,10 +752,16 @@ class ScannerService {
         cardW *= s;
         cardH = cardW / kIdCardAspect;
       }
-    } else if (!pairHorizontal && (cardH * 2 + gapPt > availH || fitToPage)) {
+    } else if (bImg != null && !pairHorizontal && (cardH * 2 + gapPt > availH || fitToPage)) {
       final maxH = (availH - gapPt) * 0.5;
       final maxW = availW;
       final s = math.min(maxH / cardH, maxW / cardW);
+      if (fitToPage || s < 1.0) {
+        cardW *= s;
+        cardH = cardW / kIdCardAspect;
+      }
+    } else if (bImg == null && (cardW > availW || fitToPage)) {
+      final s = math.min(availW / cardW, availH / cardH);
       if (fitToPage || s < 1.0) {
         cardW *= s;
         cardH = cardW / kIdCardAspect;
@@ -764,6 +781,18 @@ class ScannerService {
       );
     }
 
+    pw.Widget buildRow(double w, double h) {
+      if (bImg == null) return cardBox(fImg, w, h);
+      return pw.Row(
+        mainAxisSize: pw.MainAxisSize.min,
+        children: [
+          cardBox(fImg, w, h),
+          pw.SizedBox(width: gapPt),
+          cardBox(bImg, w, h),
+        ],
+      );
+    }
+
     final doc = pw.Document();
     doc.addPage(
       pw.Page(
@@ -772,26 +801,23 @@ class ScannerService {
         build: (_) {
           switch (layout) {
             case IdCardLayout.sideBySide:
-              return pw.Center(
-                child: pw.Row(
-                  mainAxisSize: pw.MainAxisSize.min,
-                  children: [
-                    cardBox(fImg, cardW, cardH),
-                    pw.SizedBox(width: gapPt),
-                    cardBox(bImg, cardW, cardH),
-                  ],
-                ),
-              );
+              return pw.Center(child: buildRow(cardW, cardH));
 
             case IdCardLayout.stackedCenter:
-              return pw.Center(
-                child: pw.Column(
-                  mainAxisSize: pw.MainAxisSize.min,
-                  children: [
-                    cardBox(fImg, cardW, cardH),
-                    pw.SizedBox(height: gapPt),
-                    cardBox(bImg, cardW, cardH),
-                  ],
+              return pw.Align(
+                alignment: pw.Alignment.topCenter,
+                child: pw.Padding(
+                  padding: const pw.EdgeInsets.only(top: 10),
+                  child: pw.Column(
+                    mainAxisSize: pw.MainAxisSize.min,
+                    children: [
+                      cardBox(fImg, cardW, cardH),
+                      if (bImg != null) ...[
+                        pw.SizedBox(height: gapPt),
+                        cardBox(bImg, cardW, cardH),
+                      ],
+                    ],
+                  ),
                 ),
               );
 
@@ -799,61 +825,42 @@ class ScannerService {
               return pw.Align(
                 alignment: pw.Alignment.topCenter,
                 child: pw.Padding(
-                  padding: const pw.EdgeInsets.only(top: 12),
-                  child: pw.Row(
-                    mainAxisSize: pw.MainAxisSize.min,
-                    children: [
-                      cardBox(fImg, cardW, cardH),
-                      pw.SizedBox(width: gapPt),
-                      cardBox(bImg, cardW, cardH),
-                    ],
-                  ),
+                  padding: const pw.EdgeInsets.only(top: 10),
+                  child: buildRow(cardW, cardH),
                 ),
               );
 
             case IdCardLayout.customPosition:
-              final ox = (customOffsetXMm * PdfPageFormat.mm).clamp(0.0, math.max(0.0, availW - (cardW * 2 + gapPt))).toDouble();
-              final oy = (customOffsetYMm * PdfPageFormat.mm).clamp(0.0, math.max(0.0, availH - cardH)).toDouble();
+              final totalW = bImg != null ? (cardW * 2 + gapPt) : cardW;
+              final ox = (customOffsetXMm * PdfPageFormat.mm)
+                  .clamp(0.0, math.max(0.0, availW - totalW))
+                  .toDouble();
+              final oy = (customOffsetYMm * PdfPageFormat.mm)
+                  .clamp(0.0, math.max(0.0, availH - cardH))
+                  .toDouble();
               return pw.Stack(
                 children: [
                   pw.Positioned(
                     left: ox,
                     top: oy,
-                    child: pw.Row(
-                      mainAxisSize: pw.MainAxisSize.min,
-                      children: [
-                        cardBox(fImg, cardW, cardH),
-                        pw.SizedBox(width: gapPt),
-                        cardBox(bImg, cardW, cardH),
-                      ],
-                    ),
+                    child: buildRow(cardW, cardH),
                   ),
                 ],
               );
 
             case IdCardLayout.multi2Sets:
-              return pw.Center(
-                child: pw.Column(
-                  mainAxisSize: pw.MainAxisSize.min,
-                  children: [
-                    pw.Row(
-                      mainAxisSize: pw.MainAxisSize.min,
-                      children: [
-                        cardBox(fImg, cardW, cardH),
-                        pw.SizedBox(width: gapPt),
-                        cardBox(bImg, cardW, cardH),
-                      ],
-                    ),
-                    pw.SizedBox(height: math.max(gapPt, 18)),
-                    pw.Row(
-                      mainAxisSize: pw.MainAxisSize.min,
-                      children: [
-                        cardBox(fImg, cardW, cardH),
-                        pw.SizedBox(width: gapPt),
-                        cardBox(bImg, cardW, cardH),
-                      ],
-                    ),
-                  ],
+              return pw.Align(
+                alignment: pw.Alignment.topCenter,
+                child: pw.Padding(
+                  padding: const pw.EdgeInsets.only(top: 10),
+                  child: pw.Column(
+                    mainAxisSize: pw.MainAxisSize.min,
+                    children: [
+                      buildRow(cardW, cardH),
+                      pw.SizedBox(height: math.max(gapPt, 18)),
+                      buildRow(cardW, cardH),
+                    ],
+                  ),
                 ),
               );
 
@@ -861,20 +868,17 @@ class ScannerService {
               final maxCellH = (availH - gapPt * 3) / 4.0;
               final sw = math.min(cardW * 0.96, maxCellH * kIdCardAspect);
               final sh = sw / kIdCardAspect;
-              return pw.Center(
-                child: pw.Column(
-                  mainAxisSize: pw.MainAxisSize.min,
-                  children: List.generate(
-                    4,
-                    (idx) => pw.Padding(
-                      padding: pw.EdgeInsets.only(bottom: idx < 3 ? gapPt : 0),
-                      child: pw.Row(
-                        mainAxisSize: pw.MainAxisSize.min,
-                        children: [
-                          cardBox(fImg, sw, sh),
-                          pw.SizedBox(width: gapPt),
-                          cardBox(bImg, sw, sh),
-                        ],
+              return pw.Align(
+                alignment: pw.Alignment.topCenter,
+                child: pw.Padding(
+                  padding: const pw.EdgeInsets.only(top: 10),
+                  child: pw.Column(
+                    mainAxisSize: pw.MainAxisSize.min,
+                    children: List.generate(
+                      4,
+                      (idx) => pw.Padding(
+                        padding: pw.EdgeInsets.only(bottom: idx < 3 ? gapPt : 0),
+                        child: buildRow(sw, sh),
                       ),
                     ),
                   ),
