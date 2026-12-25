@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/printer_info.dart';
 import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
-import 'connectivity_screen.dart';
+import '../screens/connectivity_screen.dart';
 
 /// 1-tap modal bottom sheet allowing users to pick any Windows printer
 /// directly from Dashboard, Print Settings, Photo Studio, or e-Aadhaar.
