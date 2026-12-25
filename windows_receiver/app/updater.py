@@ -108,26 +108,47 @@ def parse_release_json(data: dict) -> Optional[WindowsUpdateInfo]:
 
 
 def check_for_windows_update(timeout: float = 8.0) -> Optional[WindowsUpdateInfo]:
-    """Queries official GitHub Releases (never drafts/pre-releases/commits)."""
+    """Queries official GitHub Releases with web-redirect fallback on 403/rate-limits."""
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": f"smartprintpk-windows/{APP_VERSION}",
+    }
     try:
-        headers = {
-            "Accept": "application/vnd.github+json",
-            "User-Agent": f"smartprintpk-windows/{APP_VERSION}",
-        }
         with httpx.Client(timeout=timeout, follow_redirects=True) as client:
             resp = client.get(LATEST_RELEASE_API, headers=headers)
         if resp.status_code == 404:
             return None
-        resp.raise_for_status()
-        info = parse_release_json(resp.json())
-        if info is None:
+        if resp.status_code == 200:
+            info = parse_release_json(resp.json())
+            if info is not None and is_newer_version(info.version, APP_VERSION):
+                return info
             return None
-        if not is_newer_version(info.version, APP_VERSION):
-            return None
-        return info
+    except Exception as exc:
+        logger.debug("GitHub API check failed, trying web redirect fallback: %s", exc)
+
+    try:
+        with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+            r = client.get(
+                "https://github.com/Prashant245206/smartprintpk/releases/latest",
+                headers={"User-Agent": f"smartprintpk-windows/{APP_VERSION}"},
+            )
+        loc = r.headers.get("location", "")
+        if "/releases/tag/" in loc:
+            tag = loc.split("/releases/tag/", 1)[1].split("?", 1)[0].strip("/")
+            ver = normalize_version(tag)
+            if ver and is_newer_version(ver, APP_VERSION):
+                return WindowsUpdateInfo(
+                    version=ver,
+                    tag_name=tag,
+                    title=f"smartprintpk {tag}",
+                    notes=f"Official release {tag} is ready on GitHub.",
+                    release_url=f"https://github.com/Prashant245206/smartprintpk/releases/tag/{tag}",
+                    exe_download_url=f"https://github.com/Prashant245206/smartprintpk/releases/download/{tag}/smartprintpk.exe",
+                    exe_size_bytes=None,
+                )
     except Exception as exc:
         logger.debug("Release update check skipped/offline: %s", exc)
-        return None
+    return None
 
 
 def download_windows_update(
@@ -182,49 +203,120 @@ def can_self_replace() -> bool:
     return bool(getattr(sys, "frozen", False))
 
 
+def clean_pyinstaller_env(base_env: Optional[dict[str, str]] = None) -> dict[str, str]:
+    """Strip PyInstaller --onefile bootstrap env vars so relaunched .exe unpacks cleanly."""
+    env = dict(os.environ if base_env is None else base_env)
+    for key in list(env.keys()):
+        if key.startswith("_MEI") or key.startswith("_PYI") or key in ("TCL_LIBRARY", "TK_LIBRARY"):
+            env.pop(key, None)
+    return env
+
+
+def _ps_quote(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def build_self_update_ps_script(
+    *,
+    pid: int,
+    new_exe: Path,
+    target_exe: Path,
+    installed_exe: Path,
+    log_path: Path,
+    restart_background: bool = False,
+) -> str:
+    arg_expr = "@('--background')" if restart_background else "@()"
+    return (
+        "$ErrorActionPreference = 'Continue'\n"
+        f"$waitPid = {pid}\n"
+        f"$src = {_ps_quote(str(new_exe))}\n"
+        f"$dst = {_ps_quote(str(target_exe))}\n"
+        f"$installed = {_ps_quote(str(installed_exe))}\n"
+        f"$log = {_ps_quote(str(log_path))}\n"
+        "foreach ($k in @('_MEIPASS','_MEIPASS2','_PYI_APPLICATION_HOME_DIR','_PYI_ARCHIVE_FILE','_PYI_PARENT_PROCESS_LEVEL','TCL_LIBRARY','TK_LIBRARY')) {\n"
+        "  Remove-Item -Path ('Env:' + $k) -ErrorAction SilentlyContinue\n"
+        "}\n"
+        "try { Wait-Process -Id $waitPid -Timeout 15 -ErrorAction SilentlyContinue } catch {}\n"
+        "Start-Sleep -Milliseconds 500\n"
+        "$copied = $false\n"
+        "for ($i = 0; $i -lt 30; $i++) {\n"
+        "  try {\n"
+        "    Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop\n"
+        "    $copied = $true\n"
+        "    break\n"
+        "  } catch {\n"
+        "    Start-Sleep -Milliseconds 350\n"
+        "  }\n"
+        "}\n"
+        "if (-not $copied) {\n"
+        "  try {\n"
+        "    $cmd = \"Copy-Item -LiteralPath '\" + ($src -replace \"'\",\"''\") + \"' -Destination '\" + ($dst -replace \"'\",\"''\") + \"' -Force\"\n"
+        "    Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-Command',$cmd) -Verb RunAs -Wait -ErrorAction Stop\n"
+        "    $copied = $true\n"
+        "  } catch {\n"
+        "    \"[$(Get-Date -Format o)] Copy failed: $($_.Exception.Message)\" | Out-File -FilePath $log -Append -Encoding utf8\n"
+        "  }\n"
+        "}\n"
+        "if ($copied -and $installed -and ($installed.ToLowerInvariant() -ne $dst.ToLowerInvariant()) -and (Test-Path -LiteralPath (Split-Path -Parent $installed))) {\n"
+        "  try { Copy-Item -LiteralPath $dst -Destination $installed -Force -ErrorAction SilentlyContinue } catch {}\n"
+        "}\n"
+        "$launchExe = if ($copied -and (Test-Path -LiteralPath $dst)) { $dst } else { $src }\n"
+        f"$launchArgs = {arg_expr}\n"
+        "Start-Sleep -Milliseconds 300\n"
+        "try {\n"
+        "  if ($launchArgs.Count -gt 0) {\n"
+        "    Start-Process -FilePath $launchExe -ArgumentList $launchArgs -WorkingDirectory (Split-Path -Parent $launchExe)\n"
+        "  } else {\n"
+        "    Start-Process -FilePath $launchExe -WorkingDirectory (Split-Path -Parent $launchExe)\n"
+        "  }\n"
+        "} catch {\n"
+        "  \"[$(Get-Date -Format o)] Relaunch failed: $($_.Exception.Message)\" | Out-File -FilePath $log -Append -Encoding utf8\n"
+        "}\n"
+        "if ($copied) { Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue }\n"
+        "Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\n"
+    )
+
+
 def launch_self_update_installer(
     new_exe: Path,
     *,
     restart_background: bool = False,
 ) -> None:
-    """Spawn a detached Windows batch helper that replaces running .exe & relaunches."""
+    """Spawn a detached PowerShell helper that waits for exit, replaces .exe & relaunches cleanly."""
     if not can_self_replace():
         raise RuntimeError("Self-replace only applies to compiled smartprintpk.exe builds.")
 
-    current_exe = Path(sys.executable).resolve()
-    pid = os.getpid()
-    args = "--background" if restart_background else ""
-    script_path = Path(tempfile.gettempdir()) / f"smartprintpk_apply_{pid}.cmd"
+    from .installer import get_installed_exe_path
 
-    # Batch waits for current PID exit, overwrites .exe (with UAC fallback if in Program Files), relaunches.
-    script = (
-        "@echo off\r\n"
-        "setlocal\r\n"
-        f'set "PID={pid}"\r\n'
-        f'set "SRC={new_exe}"\r\n'
-        f'set "DST={current_exe}"\r\n'
-        f'set "ARGS={args}"\r\n'
-        ":waitloop\r\n"
-        'tasklist /FI "PID eq %PID%" 2>NUL | find /I "%PID%" >NUL\r\n'
-        "if not errorlevel 1 (\r\n"
-        "  timeout /t 1 /nobreak >NUL\r\n"
-        "  goto waitloop\r\n"
-        ")\r\n"
-        "timeout /t 1 /nobreak >NUL\r\n"
-        'copy /Y "%SRC%" "%DST%" >NUL 2>&1\r\n'
-        "if errorlevel 1 (\r\n"
-        '  powershell -NoProfile -Command "Start-Process -FilePath \'cmd.exe\' -ArgumentList \'/c copy /Y \\"%SRC%\\" \\"%DST%\\" && del /F /Q \\"%SRC%\\" && start \\"\\" \\"%DST%\\" %ARGS%\' -Verb RunAs -WindowStyle Hidden"\r\n'
-        ") else (\r\n"
-        '  del /F /Q "%SRC%" >NUL 2>&1\r\n'
-        '  start "" "%DST%" %ARGS%\r\n'
-        ")\r\n"
-        'del /F /Q "%~f0" >NUL 2>&1\r\n'
+    current_exe = Path(sys.executable).resolve()
+    installed_exe = get_installed_exe_path()
+    pid = os.getpid()
+    log_path = get_app_data_dir() / "updater.log"
+    script_path = Path(tempfile.gettempdir()) / f"smartprintpk_apply_{pid}.ps1"
+
+    script = build_self_update_ps_script(
+        pid=pid,
+        new_exe=new_exe,
+        target_exe=current_exe,
+        installed_exe=installed_exe,
+        log_path=log_path,
+        restart_background=restart_background,
     )
     script_path.write_text(script, encoding="utf-8")
 
     creationflags = 0x08000000 | 0x00000008  # CREATE_NO_WINDOW | DETACHED_PROCESS
     subprocess.Popen(
-        ["cmd.exe", "/c", str(script_path)],
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+            str(script_path),
+        ],
+        env=clean_pyinstaller_env(),
         creationflags=creationflags,
         close_fds=True,
     )

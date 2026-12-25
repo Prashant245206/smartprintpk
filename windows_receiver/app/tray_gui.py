@@ -1172,7 +1172,9 @@ class MinimalTrayApp:
             return
         self.job_lbl.config(text="Applying update and restarting smartprintpk...")
         try:
-            launch_self_update_installer(exe_path, restart_background=self._start_minimized)
+            # Show updated GUI right away if the user had the window open; keep background only if hidden
+            keep_hidden = bool(self._start_minimized and self.root.state() == "withdrawn")
+            launch_self_update_installer(exe_path, restart_background=keep_hidden)
             self.quit_app()
         except Exception as exc:
             self._on_update_failed(str(exc))

@@ -119,7 +119,14 @@ def main() -> int:
         start_minimized=args.background,
         skip_install=args.no_install,
     )
-    gui.run()
+    try:
+        gui.run()
+    finally:
+        if isinstance(mutex, int) and mutex:
+            try:
+                ctypes.windll.kernel32.CloseHandle(mutex)
+            except Exception:
+                pass
     return 0
 
 

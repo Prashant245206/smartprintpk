@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from app.installer import get_install_dir, get_installed_exe_path
 from app.remote_tunnel import get_startup_command
-from app.updater import is_newer_version, normalize_version, parse_release_json
+from app.updater import (
+    build_self_update_ps_script,
+    clean_pyinstaller_env,
+    is_newer_version,
+    normalize_version,
+    parse_release_json,
+)
 
 
 def test_version_normalization_and_comparison():
@@ -57,3 +63,37 @@ def test_startup_command_uses_background_flag():
     assert "--background" not in cmd_fg
     assert get_installed_exe_path().parent == get_install_dir()
     assert get_installed_exe_path().name == "smartprintpk.exe"
+
+
+def test_clean_pyinstaller_env_and_ps_script():
+    cleaned = clean_pyinstaller_env(
+        {
+            "PATH": "C:\\Windows",
+            "_MEIPASS": "C:\\Temp\\_MEI123",
+            "_MEIPASS2": "C:\\Temp\\_MEI123",
+            "_PYI_ARCHIVE_FILE": "C:\\app.exe",
+            "TCL_LIBRARY": "C:\\Temp\\_MEI123\\tcl",
+            "TK_LIBRARY": "C:\\Temp\\_MEI123\\tk",
+        }
+    )
+    assert "PATH" in cleaned
+    assert "_MEIPASS" not in cleaned
+    assert "_MEIPASS2" not in cleaned
+    assert "_PYI_ARCHIVE_FILE" not in cleaned
+    assert "TCL_LIBRARY" not in cleaned
+    assert "TK_LIBRARY" not in cleaned
+
+    from pathlib import Path
+
+    ps = build_self_update_ps_script(
+        pid=4321,
+        new_exe=Path("C:/Users/Test User/AppData/Local/smartprintpk/updates/smartprintpk_update_3.4.3.exe"),
+        target_exe=Path("C:/Users/Test User/Downloads/smartprintpk.exe"),
+        installed_exe=Path("C:/Users/Test User/AppData/Local/Programs/smartprintpk/smartprintpk.exe"),
+        log_path=Path("C:/Users/Test User/AppData/Local/smartprintpk/updater.log"),
+        restart_background=False,
+    )
+    assert "Wait-Process -Id $waitPid" in ps
+    assert "Remove-Item -Path ('Env:' + $k)" in ps
+    assert "Start-Process -FilePath $launchExe" in ps
+    assert "timeout /t" not in ps
