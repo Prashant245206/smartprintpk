@@ -66,15 +66,83 @@ def ensure_permanent_install(*, enable_startup: bool = True) -> Path | None:
         target_exe = current_exe
 
     exe_for_startup = target_exe if target_exe.exists() else current_exe
-
-    if enable_startup:
-        set_startup_enabled(True, exe_override=exe_for_startup)
-        _register_logon_task(exe_for_startup)
-    else:
-        _remove_logon_task()
-
+    set_background_startup(enable_startup, exe_override=exe_for_startup)
     _ensure_shortcuts(exe_for_startup)
     return exe_for_startup
+
+
+def set_background_startup(enabled: bool, exe_override: Path | None = None) -> bool:
+    """Enable or disable BOTH HKCU Run key and Task Scheduler logon auto-start."""
+    if os.name != "nt":
+        return False
+    exe = exe_override
+    if exe is None:
+        installed = get_installed_exe_path()
+        if installed.exists():
+            exe = installed
+        elif getattr(sys, "frozen", False):
+            exe = Path(sys.executable).resolve()
+    ok = set_startup_enabled(enabled, exe_override=exe)
+    if enabled and exe is not None:
+        _register_logon_task(exe)
+    else:
+        _remove_logon_task()
+    return ok
+
+
+def uninstall_smartprintpk(*, remove_data: bool = True) -> None:
+    """Stop auto-start, remove shortcuts, and clean up installed files."""
+    if os.name != "nt":
+        return
+    set_background_startup(False)
+
+    # Delete shortcuts
+    for lnk in (
+        Path.home() / "Desktop" / f"{APP_NAME}.lnk",
+        Path(os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming"))
+        / "Microsoft"
+        / "Windows"
+        / "Start Menu"
+        / "Programs"
+        / f"{APP_NAME}.lnk",
+    ):
+        try:
+            lnk.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    install_dir = get_install_dir()
+    local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    data_dir = Path(local) / APP_NAME
+
+    # Stop any other smartprintpk.exe processes, then remove folders (deferred if self-invoked)
+    if getattr(sys, "frozen", False):
+        import tempfile
+
+        pid = os.getpid()
+        cmd_path = Path(tempfile.gettempdir()) / f"smartprintpk_uninstall_{pid}.cmd"
+        rm_data = f'rmdir /S /Q "{data_dir}" >NUL 2>&1\r\n' if remove_data else ""
+        script = (
+            "@echo off\r\n"
+            f'taskkill /F /FI "PID ne {pid}" /IM "{APP_NAME}.exe" >NUL 2>&1\r\n'
+            ":waitloop\r\n"
+            f'tasklist /FI "PID eq {pid}" 2>NUL | find /I "{pid}" >NUL\r\n'
+            "if not errorlevel 1 (timeout /t 1 /nobreak >NUL & goto waitloop)\r\n"
+            f'rmdir /S /Q "{install_dir}" >NUL 2>&1\r\n'
+            f"{rm_data}"
+            'del /F /Q "%~f0" >NUL 2>&1\r\n'
+        )
+        cmd_path.write_text(script, encoding="utf-8")
+        subprocess.Popen(["cmd.exe", "/c", str(cmd_path)], creationflags=0x08000008, close_fds=True)
+    else:
+        subprocess.run(
+            ["taskkill", "/F", "/IM", f"{APP_NAME}.exe"],
+            capture_output=True,
+            creationflags=0x08000000,
+        )
+        shutil.rmtree(install_dir, ignore_errors=True)
+        if remove_data:
+            shutil.rmtree(data_dir, ignore_errors=True)
 
 
 def _register_logon_task(exe_path: Path) -> None:

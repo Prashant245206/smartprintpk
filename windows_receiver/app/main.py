@@ -57,10 +57,17 @@ def main() -> int:
     parser.add_argument("--headless", action="store_true", help="Run server without GUI/tray icon")
     parser.add_argument("--background", action="store_true", help="Start minimized silently in Windows system tray")
     parser.add_argument("--no-install", action="store_true", help="Skip one-time permanent install & startup registration")
+    parser.add_argument("--uninstall", action="store_true", help="Stop smartprintpk, disable startup, and uninstall")
     parser.add_argument("--port", type=int, default=None, help="Override HTTP listen port (default 8765)")
     parser.add_argument("--no-mdns", action="store_true", help="Disable mDNS advertisement (UDP discovery stays ON)")
     parser.add_argument("--print-pin", action="store_true", help="Print active pairing PIN to stdout (headless mode)")
     args = parser.parse_args()
+
+    if args.uninstall:
+        from .installer import uninstall_smartprintpk
+
+        uninstall_smartprintpk(remove_data=True)
+        return 0
 
     _configure_logging()
     mutex = _acquire_single_instance_mutex()

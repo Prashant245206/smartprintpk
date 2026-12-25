@@ -32,7 +32,7 @@ import pystray
 import qrcode
 
 from .config import API_VERSION, APP_NAME, APP_VERSION
-from .installer import ensure_permanent_install
+from .installer import ensure_permanent_install, set_background_startup
 from .printer_service import list_printers, open_printer_preferences, warm_printer_caches_async
 from .remote_tunnel import (
     check_firewall_rules,
@@ -989,7 +989,7 @@ class MinimalTrayApp:
     def _on_toggle_startup(self) -> None:
         desired = bool(self.startup_var.get())
         self.runtime.config_store.set_system_settings(auto_start_with_windows=desired)
-        ok = set_startup_enabled(desired)
+        ok = set_background_startup(desired)
         if not ok:
             self.startup_var.set(is_startup_enabled())
         else:
