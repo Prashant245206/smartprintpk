@@ -11,6 +11,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-smartprintpk-mobile
+  cancel-in-progress: false
+
 jobs:
   android-apk:
     runs-on: ubuntu-latest
@@ -30,6 +34,16 @@ jobs:
           flutter-version: "3.27.4"
           channel: stable
           cache: true
+
+      - name: Cache Gradle packages & wrapper
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('smartprint_mobile/android/**/*.gradle*', 'smartprint_mobile/pubspec.yaml') }}
+          restore-keys: |
+            gradle-android-${{ runner.os }}-
 
       - name: Generate missing Android platform scaffolding (preserve custom files)
         run: |
@@ -105,11 +119,18 @@ jobs:
       - name: Build release Android APK
         run: |
           set -o pipefail
-          flutter build apk --release 2>&1 | tee /tmp/android_build.log || {
-            ERR=$(tail -n 45 /tmp/android_build.log | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')
-            echo "::error title=Android Build Error::${ERR}"
-            exit 1
-          }
+          for attempt in 1 2; do
+            if flutter build apk --release 2>&1 | tee /tmp/android_build.log; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 1 ]; then
+              echo "Gradle build attempt 1 failed (retrying in 15s for transient Maven 429)..."
+              sleep 15
+            fi
+          done
+          ERR=$(tail -n 45 /tmp/android_build.log | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')
+          echo "::error title=Android Build Error::${ERR}"
+          exit 1
 
       - name: Upload smartprintpk Android APK
         uses: actions/upload-artifact@v4
@@ -144,6 +165,16 @@ jobs:
           flutter-version: "3.27.4"
           channel: stable
           cache: true
+
+      - name: Cache Gradle packages & wrapper
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('smartprint_mobile/android/**/*.gradle*', 'smartprint_mobile/pubspec.yaml') }}
+          restore-keys: |
+            gradle-android-${{ runner.os }}-
 
       - name: Generate missing iOS platform scaffolding (preserve Info.plist & Podfile)
         run: |
