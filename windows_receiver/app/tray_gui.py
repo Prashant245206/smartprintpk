@@ -228,15 +228,13 @@ class MinimalTrayApp:
         except Exception:
             pass
 
-        w = self._px(780)
-        h = self._px(548)
-        self.root.geometry(f"{w}x{h}")
-        self.root.minsize(self._px(740), self._px(520))
-
-        # Center window on screen cleanly
+        # Center window & clamp cleanly to monitor bounds on 1366x768 HiDPI laptops
         self.root.update_idletasks()
         sw = self.root.winfo_screenwidth()
         sh = self.root.winfo_screenheight()
+        w = min(self._px(780), max(560, sw - 40))
+        h = min(self._px(548), max(420, sh - 60))
+        self.root.minsize(min(self._px(740), w), min(self._px(520), h))
         cx = max(0, (sw - w) // 2)
         cy = max(0, (sh - h) // 2)
         self.root.geometry(f"{w}x{h}+{cx}+{cy}")
@@ -252,7 +250,7 @@ class MinimalTrayApp:
             # Build & paint widgets synchronously BEFORE starting heavy server/printer tasks
             self._ensure_ui_built()
             self._refresh_ui()
-            self.root.update_idletasks()
+            self.root.update()
 
         self._start_tray()
 
@@ -824,9 +822,15 @@ class MinimalTrayApp:
             payload += f"&remote={quote(remote_url, safe='')}"
         return base, payload
 
+    def _make_tray_select_cb(self, target: str):
+        return lambda _icon, _item: self._ui_queue.put(("select_printer", target))
+
+    def _make_tray_checked_cb(self, target: str, active_name: Optional[str]):
+        return lambda _item: target == active_name
+
     def _build_tray_printer_menu_items(self):
-        printers = list_printers(include_capabilities=False)
-        selected = self.runtime.current_printer()
+        printers = self._snapshot.get("printers") or list_printers(include_capabilities=False)
+        selected = self._snapshot.get("selected") or self.runtime.current_printer()
         active_name = selected.name if selected else None
         if not printers:
             return (pystray.MenuItem("No Windows printers found", lambda: None, enabled=False),)
@@ -837,8 +841,8 @@ class MinimalTrayApp:
             items.append(
                 pystray.MenuItem(
                     f"{pname} ({status_tag})",
-                    lambda _icon, _item, target=pname: self._ui_queue.put(("select_printer", target)),
-                    checked=lambda _item, target=pname, cur=active_name: target == cur,
+                    self._make_tray_select_cb(pname),
+                    checked=self._make_tray_checked_cb(pname, active_name),
                     radio=True,
                 )
             )
@@ -1295,6 +1299,7 @@ class MinimalTrayApp:
         self.root.lift()
         self.root.focus_force()
         self._refresh_ui()
+        self.root.update()
         self._trigger_snapshot_refresh()
 
     def hide_window(self) -> None:

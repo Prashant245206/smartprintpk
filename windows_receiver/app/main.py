@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import json
 import logging
+import os
 import signal
+import subprocess
 import sys
 import time
 
-from .config import APP_NAME, ConfigStore, get_app_data_dir
+from .config import APP_NAME, APP_VERSION, ConfigStore, get_app_data_dir
 from .server import ReceiverRuntime, ServerController
 
 _ERROR_ALREADY_EXISTS = 183
@@ -35,6 +38,64 @@ def _create_show_event():
         return ctypes.windll.kernel32.CreateEventW(None, False, False, _SHOW_EVENT_NAME)
     except Exception:
         return None
+
+
+def _write_instance_info() -> None:
+    try:
+        info_path = get_app_data_dir() / "instance.json"
+        info_path.write_text(
+            json.dumps({"pid": os.getpid(), "version": APP_VERSION}),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+
+def _read_running_version() -> str | None:
+    try:
+        info_path = get_app_data_dir() / "instance.json"
+        if not info_path.exists():
+            return None
+        data = json.loads(info_path.read_text(encoding="utf-8"))
+        return str(data.get("version") or "").strip() or None
+    except Exception:
+        return None
+
+
+def _terminate_stale_instances() -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        import psutil
+
+        me = os.getpid()
+        for proc in psutil.process_iter(["pid", "name"]):
+            try:
+                if proc.info["pid"] == me:
+                    continue
+                if (proc.info.get("name") or "").lower() == "smartprintpk.exe":
+                    proc.terminate()
+            except Exception:
+                pass
+        time.sleep(0.4)
+        for proc in psutil.process_iter(["pid", "name"]):
+            try:
+                if proc.info["pid"] == me:
+                    continue
+                if (proc.info.get("name") or "").lower() == "smartprintpk.exe":
+                    proc.kill()
+            except Exception:
+                pass
+    except Exception:
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/IM", "smartprintpk.exe", "/FI", f"PID ne {os.getpid()}"],
+                capture_output=True,
+                creationflags=0x08000000,
+                timeout=4,
+            )
+        except Exception:
+            pass
 
 
 def _signal_existing_instance() -> bool:
@@ -99,13 +160,24 @@ def main() -> int:
     _configure_logging()
     mutex = _acquire_single_instance_mutex()
     if mutex is None:
-        logging.info("smartprintpk is already running; signaling existing instance.")
-        if sys.platform == "win32" and not args.headless and not args.background:
-            # Signal existing tray process to build & show its GUI cleanly on the Tk thread
-            # (never un-hide an unbuilt withdrawn tk.Tk window via raw ShowWindow!)
-            _signal_existing_instance()
-        return 0
+        running_ver = _read_running_version()
+        if not args.headless and not args.background and running_ver == APP_VERSION and _signal_existing_instance():
+            logging.info("smartprintpk %s is already running; signaled GUI to foreground.", APP_VERSION)
+            return 0
+        if not args.headless and not args.background:
+            logging.info("Replacing stale/older smartprintpk instance (running=%s, current=%s).", running_ver, APP_VERSION)
+            _terminate_stale_instances()
+            for _ in range(15):
+                time.sleep(0.2)
+                mutex = _acquire_single_instance_mutex()
+                if mutex is not None:
+                    break
+            if mutex is None:
+                return 0
+        else:
+            return 0
 
+    _write_instance_info()
     show_event = None if (args.headless or os.environ.get("PYTEST_CURRENT_TEST")) else _create_show_event()
 
     store = ConfigStore()

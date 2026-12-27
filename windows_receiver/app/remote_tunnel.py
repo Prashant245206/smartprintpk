@@ -27,7 +27,7 @@ import psutil
 logger = logging.getLogger("smartprint.remote")
 
 _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
-_TRYCF_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com", re.IGNORECASE)
+_TRYCF_RE = re.compile(r"https://(?!api\.|www\.)[a-z0-9-]{6,}\.trycloudflare\.com", re.IGNORECASE)
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _RUN_VALUE_NAME = "smartprintpk"
 
@@ -252,6 +252,7 @@ class RemoteTunnelManager:
         self._notify()
 
     def _run_loop(self, cf_bin: str) -> None:
+        failures = 0
         while not self._stop_event.is_set():
             with self._lock:
                 token = self.cloudflare_token
@@ -266,6 +267,7 @@ class RemoteTunnelManager:
                     f"http://127.0.0.1:{self.local_port}",
                 ]
             creationflags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
+            got_url = False
             try:
                 proc = subprocess.Popen(
                     cmd,
@@ -285,6 +287,8 @@ class RemoteTunnelManager:
                         m = _TRYCF_RE.search(line)
                         if m:
                             url = m.group(0)
+                            got_url = True
+                            failures = 0
                             with self._lock:
                                 if self._live_tunnel_url != url:
                                     self._live_tunnel_url = url
@@ -302,8 +306,11 @@ class RemoteTunnelManager:
                     if not self._stop_event.is_set():
                         self._live_tunnel_url = None
             if not self._stop_event.is_set():
+                if not got_url:
+                    failures = min(failures + 1, 6)
+                delay = min(5.0 * failures, 30.0) if not got_url else 5.0
                 self._notify()
-                self._stop_event.wait(5.0)
+                self._stop_event.wait(delay)
 
     def _notify(self) -> None:
         if self._on_change:

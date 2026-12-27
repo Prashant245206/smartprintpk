@@ -46,26 +46,31 @@ def ensure_permanent_install(*, enable_startup: bool = True) -> Path | None:
 
     current_exe = Path(sys.executable).resolve()
     target_exe = get_installed_exe_path()
+    is_onedir = (current_exe.parent / "_internal").exists()
 
-    try:
-        target_exe.parent.mkdir(parents=True, exist_ok=True)
-        if current_exe != target_exe.resolve() and not _same_binary(current_exe, target_exe):
-            tmp = target_exe.with_suffix(".exe.tmp")
-            shutil.copy2(current_exe, tmp)
-            if target_exe.exists():
-                try:
-                    target_exe.unlink()
-                except OSError:
-                    pass
-            if not target_exe.exists():
-                tmp.replace(target_exe)
-            else:
-                tmp.unlink(missing_ok=True)
-    except Exception as exc:
-        logger.debug("Permanent binary copy skipped: %s", exc)
-        target_exe = current_exe
+    if is_onedir:
+        # Installed --onedir folder already includes _internal\; keep running in-place cleanly.
+        exe_for_startup = current_exe
+    else:
+        try:
+            target_exe.parent.mkdir(parents=True, exist_ok=True)
+            if current_exe != target_exe.resolve() and not _same_binary(current_exe, target_exe):
+                tmp = target_exe.with_suffix(".exe.tmp")
+                shutil.copy2(current_exe, tmp)
+                if target_exe.exists():
+                    try:
+                        target_exe.unlink()
+                    except OSError:
+                        pass
+                if not target_exe.exists():
+                    tmp.replace(target_exe)
+                else:
+                    tmp.unlink(missing_ok=True)
+        except Exception as exc:
+            logger.debug("Permanent binary copy skipped: %s", exc)
+            target_exe = current_exe
 
-    exe_for_startup = target_exe if target_exe.exists() else current_exe
+        exe_for_startup = target_exe if target_exe.exists() else current_exe
     set_background_startup(enable_startup, exe_override=exe_for_startup)
     _ensure_shortcuts(exe_for_startup)
     return exe_for_startup

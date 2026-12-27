@@ -97,3 +97,48 @@ def test_clean_pyinstaller_env_and_ps_script():
     assert "Remove-Item -Path ('Env:' + $k)" in ps
     assert "Start-Process -FilePath $launchExe" in ps
     assert "timeout /t" not in ps
+
+
+def test_parse_release_json_selects_setup_or_portable_cleanly():
+    payload = {
+        "tag_name": "v3.5.0",
+        "draft": False,
+        "prerelease": False,
+        "assets": [
+            {"name": "smartprintpk-Setup.exe", "size": 34000000, "browser_download_url": "https://ex.com/setup.exe"},
+            {"name": "smartprintpk.exe", "size": 36000000, "browser_download_url": "https://ex.com/portable.exe"},
+        ],
+    }
+    setup_pick = parse_release_json(payload, prefer_setup=True)
+    portable_pick = parse_release_json(payload, prefer_setup=False)
+    assert setup_pick is not None and setup_pick.exe_download_url == "https://ex.com/setup.exe"
+    assert portable_pick is not None and portable_pick.exe_download_url == "https://ex.com/portable.exe"
+
+
+def test_main_and_tunnel_regex_exclude_api_trycloudflare():
+    import app.main as main_mod
+    from app.remote_tunnel import _TRYCF_RE
+
+    assert hasattr(main_mod, "os")
+    assert _TRYCF_RE.search("https://api.trycloudflare.com/tunnel") is None
+    assert _TRYCF_RE.search("https://www.trycloudflare.com") is None
+    m = _TRYCF_RE.search("INF |  https://fast-printer-demo.trycloudflare.com")
+    assert m is not None and m.group(0) == "https://fast-printer-demo.trycloudflare.com"
+
+
+def test_pystray_printer_menu_items_valid_signatures():
+    import pystray
+    from app.models import PrinterInfo
+    from app.tray_gui import MinimalTrayApp
+
+    dummy = MinimalTrayApp.__new__(MinimalTrayApp)
+    dummy._ui_queue = __import__("queue").Queue()
+    p1 = PrinterInfo(name="HP LaserJet M1005", driver_name="HP", port_name="USB001", is_connected=True)
+    p2 = PrinterInfo(name="Microsoft Print to PDF", driver_name="MS", port_name="PORTPROMPT:", is_connected=True)
+    dummy._snapshot = {"printers": [p1, p2], "selected": p1}
+
+    items = MinimalTrayApp._build_tray_printer_menu_items(dummy)
+    assert len(items) == 2
+    assert all(isinstance(it, pystray.MenuItem) for it in items)
+    assert items[0].checked is True
+    assert items[1].checked is False

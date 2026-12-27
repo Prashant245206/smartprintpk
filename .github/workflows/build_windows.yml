@@ -34,19 +34,35 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run API, security, validation & QR tests
-        run: python -m pytest -v tests/test_api.py
+      - name: Run full API, security, validation & updater tests
+        run: python -m pytest -v
 
-      - name: Build single-file portable smartprintpk.exe
-        shell: pwsh
-        run: ./scripts/build_exe.ps1
-
-      - name: Smoke-test compiled smartprintpk.exe
+      - name: Build fast --onedir app & portable --onefile smartprintpk.exe
         shell: pwsh
         run: |
-          $exe = Resolve-Path "dist/smartprintpk.exe"
-          $sizeMb = [math]::Round((Get-Item $exe).Length / 1MB, 1)
-          Write-Host "Built smartprintpk.exe: $sizeMb MB"
+          ./scripts/build_exe.ps1 -OneDir
+          ./scripts/build_exe.ps1
+
+      - name: Build 1-click smartprintpk-Setup.exe (Inno Setup fast --onedir installer)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          $ver = python -c "from app.config import APP_VERSION; print(APP_VERSION)"
+          & $iscc "/DAppVersion=$ver" scripts\smartprintpk.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed!" }
+
+      - name: Smoke-test compiled --onedir smartprintpk.exe
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path "dist/smartprintpk/smartprintpk.exe"
+          $setup = Resolve-Path "dist/smartprintpk-Setup.exe"
+          $portable = Resolve-Path "dist/smartprintpk.exe"
+          Write-Host "Built smartprintpk-Setup.exe: $([math]::Round((Get-Item $setup).Length / 1MB, 1)) MB"
+          Write-Host "Built portable smartprintpk.exe: $([math]::Round((Get-Item $portable).Length / 1MB, 1)) MB"
           $proc = Start-Process -FilePath $exe -ArgumentList "--headless","--no-install","--port","18765","--no-mdns" -PassThru
           try {
             $ok = $false
@@ -67,15 +83,19 @@ jobs:
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
           }
 
-      - name: Upload smartprintpk Windows EXE artifact
+      - name: Upload smartprintpk Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: smartprintpk-windows-exe
-          path: windows_receiver/dist/smartprintpk.exe
+          path: |
+            windows_receiver/dist/smartprintpk-Setup.exe
+            windows_receiver/dist/smartprintpk.exe
           retention-days: 30
 
-      - name: Publish smartprintpk.exe to GitHub Release
+      - name: Publish Windows builds to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
-          files: windows_receiver/dist/smartprintpk.exe
+          files: |
+            windows_receiver/dist/smartprintpk-Setup.exe
+            windows_receiver/dist/smartprintpk.exe

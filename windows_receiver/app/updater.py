@@ -68,7 +68,14 @@ def is_newer_version(remote_version: str, current_version: str = APP_VERSION) ->
     return tuple(rp) > tuple(cp)
 
 
-def parse_release_json(data: dict) -> Optional[WindowsUpdateInfo]:
+def is_onedir_install() -> bool:
+    """True when running from the fast 1-time installed --onedir folder (with _internal)."""
+    if not getattr(sys, "frozen", False):
+        return False
+    return (Path(sys.executable).resolve().parent / "_internal").exists()
+
+
+def parse_release_json(data: dict, *, prefer_setup: Optional[bool] = None) -> Optional[WindowsUpdateInfo]:
     if not isinstance(data, dict):
         return None
     if data.get("draft") or data.get("prerelease"):
@@ -78,8 +85,14 @@ def parse_release_json(data: dict) -> Optional[WindowsUpdateInfo]:
     if not ver:
         return None
 
-    exe_url: Optional[str] = None
-    exe_size: Optional[int] = None
+    use_setup = is_onedir_install() if prefer_setup is None else prefer_setup
+    setup_url: Optional[str] = None
+    setup_size: Optional[int] = None
+    portable_url: Optional[str] = None
+    portable_size: Optional[int] = None
+    fallback_url: Optional[str] = None
+    fallback_size: Optional[int] = None
+
     for asset in data.get("assets") or []:
         if not isinstance(asset, dict):
             continue
@@ -87,11 +100,23 @@ def parse_release_json(data: dict) -> Optional[WindowsUpdateInfo]:
         url = str(asset.get("browser_download_url") or "").strip()
         if not url or not name.endswith(".exe"):
             continue
-        exe_url = url
         raw_sz = asset.get("size")
-        exe_size = int(raw_sz) if isinstance(raw_sz, int) else None
-        if name == "smartprintpk.exe":
-            break
+        sz = int(raw_sz) if isinstance(raw_sz, int) else None
+        if fallback_url is None:
+            fallback_url, fallback_size = url, sz
+        if "setup" in name:
+            setup_url, setup_size = url, sz
+        elif name == "smartprintpk.exe":
+            portable_url, portable_size = url, sz
+
+    if use_setup and setup_url:
+        exe_url, exe_size = setup_url, setup_size
+    elif portable_url:
+        exe_url, exe_size = portable_url, portable_size
+    elif setup_url:
+        exe_url, exe_size = setup_url, setup_size
+    else:
+        exe_url, exe_size = fallback_url, fallback_size
 
     return WindowsUpdateInfo(
         version=ver,
@@ -137,13 +162,14 @@ def check_for_windows_update(timeout: float = 8.0) -> Optional[WindowsUpdateInfo
             tag = loc.split("/releases/tag/", 1)[1].split("?", 1)[0].strip("/")
             ver = normalize_version(tag)
             if ver and is_newer_version(ver, APP_VERSION):
+                asset_name = "smartprintpk-Setup.exe" if is_onedir_install() else "smartprintpk.exe"
                 return WindowsUpdateInfo(
                     version=ver,
                     tag_name=tag,
                     title=f"smartprintpk {tag}",
                     notes=f"Official release {tag} is ready on GitHub.",
                     release_url=f"https://github.com/Prashant245206/smartprintpk/releases/tag/{tag}",
-                    exe_download_url=f"https://github.com/Prashant245206/smartprintpk/releases/download/{tag}/smartprintpk.exe",
+                    exe_download_url=f"https://github.com/Prashant245206/smartprintpk/releases/download/{tag}/{asset_name}",
                     exe_size_bytes=None,
                 )
     except Exception as exc:
@@ -160,14 +186,16 @@ def download_windows_update(
 
     update_dir = get_app_data_dir() / "updates"
     update_dir.mkdir(parents=True, exist_ok=True)
-    for stale in update_dir.glob("smartprintpk_update_*"):
+    for stale in update_dir.glob("smartprintpk_*"):
         try:
             stale.unlink()
         except OSError:
             pass
 
-    part_path = update_dir / f"smartprintpk_update_{info.version}.exe.part"
-    final_path = update_dir / f"smartprintpk_update_{info.version}.exe"
+    is_setup = "setup" in info.exe_download_url.lower()
+    prefix = "smartprintpk_setup_" if is_setup else "smartprintpk_update_"
+    part_path = update_dir / f"{prefix}{info.version}.exe.part"
+    final_path = update_dir / f"{prefix}{info.version}.exe"
     headers = {"User-Agent": f"smartprintpk-windows/{APP_VERSION}"}
 
     with httpx.Client(timeout=httpx.Timeout(30.0, read=120.0), follow_redirects=True) as client:
@@ -282,9 +310,26 @@ def launch_self_update_installer(
     *,
     restart_background: bool = False,
 ) -> None:
-    """Spawn a detached PowerShell helper that waits for exit, replaces .exe & relaunches cleanly."""
+    """Apply downloaded update and relaunch cleanly (Inno silent setup or PowerShell swap)."""
     if not can_self_replace():
         raise RuntimeError("Self-replace only applies to compiled smartprintpk.exe builds.")
+
+    if "setup" in new_exe.name.lower():
+        launch_param = "/LAUNCHARGS=--background --no-install" if restart_background else "/LAUNCHARGS=--no-install"
+        creationflags = 0x00000008  # DETACHED_PROCESS
+        subprocess.Popen(
+            [
+                str(new_exe),
+                "/VERYSILENT",
+                "/SUPPRESSMSGBOXES",
+                "/NORESTART",
+                launch_param,
+            ],
+            env=clean_pyinstaller_env(),
+            creationflags=creationflags,
+            close_fds=True,
+        )
+        return
 
     from .installer import get_installed_exe_path
 
