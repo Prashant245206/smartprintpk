@@ -170,10 +170,12 @@ class MinimalTrayApp:
         *,
         start_minimized: bool = False,
         skip_install: bool = False,
+        show_event=None,
     ) -> None:
         self.controller = controller
         self.runtime = controller.runtime
         self._start_minimized = start_minimized
+        self._show_event = show_event
         self._ui_queue: "queue.Queue[object]" = queue.Queue()
         self._quitting = False
         self._ui_built = False
@@ -189,25 +191,33 @@ class MinimalTrayApp:
         self._available_update: Optional[WindowsUpdateInfo] = None
         self._checking_updates = False
         self._updating = False
+        self._snapshot_inflight = False
+        cfg = self.runtime.config_store.config
+        self._snapshot: dict = {
+            "printers": [],
+            "selected": None,
+            "routes": {
+                "local_ips": ["127.0.0.1"],
+                "local_urls": [f"http://127.0.0.1:{cfg.port}"],
+                "mdns_host": None,
+                "mdns_url": None,
+                "tailscale_ip": None,
+                "tailscale_url": None,
+                "remote_url": cfg.remote_url,
+                "remote_active": bool(cfg.remote_url),
+                "tunnel_mode": "custom" if cfg.remote_url else "none",
+            },
+            "job_summary": "Starting print server...",
+            "device_count": self.runtime.config_store.device_count,
+        }
 
-        # Start print server & warm printer capability cache immediately before GUI work
         self.runtime.on_state_change = self.request_refresh
-        if self.runtime.config_store.config.auto_start_server:
-            self.controller.start()
-        warm_printer_caches_async()
-
-        if not skip_install:
-            enable_start = bool(self.runtime.config_store.config.auto_start_with_windows)
-            threading.Thread(
-                target=lambda: ensure_permanent_install(enable_startup=enable_start),
-                name="smartprintpk-install",
-                daemon=True,
-            ).start()
 
         self.root = tk.Tk()
         self.root.title(f"{APP_NAME} — Print Server")
         self.root.configure(bg=BG)
         self.root.protocol("WM_DELETE_WINDOW", self.hide_window)
+        self.root.bind("<Map>", self._on_root_mapped)
         if start_minimized:
             self.root.withdraw()
 
@@ -238,19 +248,70 @@ class MinimalTrayApp:
             except Exception:
                 pass
 
-        self._start_tray()
-        self._check_firewall_async()
-
         if not start_minimized:
+            # Build & paint widgets synchronously BEFORE starting heavy server/printer tasks
             self._ensure_ui_built()
             self._refresh_ui()
-        else:
-            self._refresh_tray_only()
+            self.root.update_idletasks()
+
+        self._start_tray()
+
+        # Defer server startup, printer enumeration, firewall & install checks off the GUI thread
+        def _bg_boot() -> None:
+            if cfg.auto_start_server:
+                self.controller.start()
+            warm_printer_caches_async(cfg.selected_printer)
+            self._trigger_snapshot_refresh()
+
+        threading.Thread(target=_bg_boot, name="smartprintpk-boot", daemon=True).start()
+        self._check_firewall_async()
+
+        if not skip_install:
+            enable_start = bool(cfg.auto_start_with_windows)
+            threading.Thread(
+                target=lambda: ensure_permanent_install(enable_startup=enable_start),
+                name="smartprintpk-install",
+                daemon=True,
+            ).start()
 
         self.root.after(250, self._poll_ui_queue)
-        self.root.after(4500, self._periodic_refresh)
-        if self.runtime.config_store.config.auto_check_updates:
-            self.root.after(5000, lambda: self._check_updates_async(manual=False))
+        self.root.after(5000, self._periodic_refresh)
+        if cfg.auto_check_updates:
+            self.root.after(6000, lambda: self._check_updates_async(manual=False))
+
+    def _on_root_mapped(self, _event=None) -> None:
+        """Safety guard: if Windows ever restores a hidden window, ensure widgets exist."""
+        if self._quitting:
+            return
+        if not self._ui_built:
+            self._ensure_ui_built()
+            self._refresh_ui()
+            self._trigger_snapshot_refresh()
+
+    def _trigger_snapshot_refresh(self) -> None:
+        if self._quitting or self._snapshot_inflight:
+            return
+        self._snapshot_inflight = True
+
+        def _worker() -> None:
+            try:
+                printers = list_printers(include_capabilities=False)
+                selected = self.runtime.current_printer()
+                routes = self.runtime.connection_routes()
+                snap = {
+                    "printers": printers,
+                    "selected": selected,
+                    "routes": routes,
+                    "job_summary": self.runtime.job_queue.current_status_summary(),
+                    "device_count": self.runtime.config_store.device_count,
+                }
+                self._ui_queue.put(("snapshot", snap))
+            except Exception:
+                pass
+            finally:
+                self._snapshot_inflight = False
+
+        threading.Thread(target=_worker, name="smartprintpk-snap", daemon=True).start()
 
     def _ensure_ui_built(self) -> None:
         if self._ui_built:
@@ -299,12 +360,13 @@ class MinimalTrayApp:
         if self._tray_icon is None:
             return
         running = self.controller.is_running
-        printers = list_printers(include_capabilities=False)
+        printers = self._snapshot.get("printers") or []
         self._printer_names = [p.name for p in printers]
-        selected = self.runtime.current_printer()
-        routes = self.runtime.connection_routes()
+        selected = self._snapshot.get("selected")
+        routes = self._snapshot.get("routes") or {}
         cfg = self.runtime.config_store.config
-        primary_ip = routes["local_ips"][0] if routes["local_ips"] else "127.0.0.1"
+        local_ips = routes.get("local_ips") or ["127.0.0.1"]
+        primary_ip = local_ips[0] if local_ips else "127.0.0.1"
         self._sync_tray_state(running, selected, primary_ip, cfg.port, cfg.pin)
 
     def _px(self, logical: float) -> int:
@@ -582,7 +644,7 @@ class MinimalTrayApp:
         self.remote_url_lbl.pack(fill="x", padx=cpx, pady=(0, self._px(8)))
         self.remote_url_lbl.bind(
             "<Button-1>",
-            lambda _e: self._copy_text(self.runtime.connection_routes().get("remote_url") or "", "Remote URL"),
+            lambda _e: self._copy_text((self._snapshot.get("routes") or {}).get("remote_url") or "", "Remote URL"),
         )
 
         tk.Frame(c_rem, bg=BORDER, height=1).pack(fill="x", padx=cpx)
@@ -602,7 +664,7 @@ class MinimalTrayApp:
         self.fw_btn.pack(side="left", padx=(self._px(8), 0))
 
         self.startup_var = tk.BooleanVar(
-            value=bool(self.runtime.config_store.config.auto_start_with_windows or is_startup_enabled())
+            value=bool(self.runtime.config_store.config.auto_start_with_windows)
         )
         tk.Checkbutton(
             rr2,
@@ -843,18 +905,29 @@ class MinimalTrayApp:
     def _poll_ui_queue(self) -> None:
         if self._quitting:
             return
+        if self._show_event:
+            try:
+                if ctypes.windll.kernel32.WaitForSingleObject(self._show_event, 0) == 0:
+                    self.show_window()
+            except Exception:
+                pass
         needs_refresh = False
         while True:
             try:
                 action = self._ui_queue.get_nowait()
             except queue.Empty:
                 break
-            if isinstance(action, tuple) and len(action) == 2 and action[0] == "select_printer":
-                chosen = str(action[1])
-                self.runtime.config_store.set_selected_printer(chosen)
-                if self._ui_built:
-                    self._update_caps_summary_async(chosen)
-                needs_refresh = True
+            if isinstance(action, tuple) and len(action) == 2:
+                kind, payload = action
+                if kind == "snapshot":
+                    self._snapshot = payload
+                    needs_refresh = True
+                elif kind == "select_printer":
+                    chosen = str(payload)
+                    self.runtime.config_store.set_selected_printer(chosen)
+                    if self._ui_built:
+                        self._update_caps_summary_async(chosen)
+                    self._trigger_snapshot_refresh()
             elif action == "show":
                 self.show_window()
             elif action == "open_web":
@@ -869,6 +942,7 @@ class MinimalTrayApp:
                 self.quit_app()
                 return
             elif action == "refresh":
+                self._trigger_snapshot_refresh()
                 needs_refresh = True
         if needs_refresh:
             self._refresh_ui()
@@ -877,8 +951,9 @@ class MinimalTrayApp:
     def _periodic_refresh(self) -> None:
         if self._quitting:
             return
-        self._refresh_ui()
-        self.root.after(4500, self._periodic_refresh)
+        self._trigger_snapshot_refresh()
+        visible = self._ui_built and self.root.state() != "withdrawn"
+        self.root.after(5000 if visible else 12000, self._periodic_refresh)
 
     def _refresh_ui(self) -> None:
         if not self._ui_built:
@@ -892,13 +967,14 @@ class MinimalTrayApp:
             self.server_pill.config(text="●  SERVER OFF", fg=ERR, bg=ERR_BG)
             self.toggle_btn.config(text="Turn ON", bg=OK, activebackground="#059669")
 
-        printers = list_printers(include_capabilities=False)
+        snap = self._snapshot
+        printers = snap.get("printers") or []
         names = [p.name for p in printers]
         if names != self._printer_names:
             self._printer_names = names
             self.printer_combo["values"] = names
 
-        selected = self.runtime.current_printer()
+        selected = snap.get("selected")
         connected = bool(selected and selected.is_connected)
         if selected:
             if self.printer_var.get() != selected.name:
@@ -910,20 +986,22 @@ class MinimalTrayApp:
         else:
             self.printer_var.set("")
             self.printer_dot.config(fg=ERR)
-            self.printer_status_lbl.config(text="PRINTER: NONE FOUND")
+            self.printer_status_lbl.config(text="PRINTER: DETECTING..." if not printers else "PRINTER: NONE FOUND")
             self.cap_lbl.config(text="Connect a printer via USB or Wi-Fi")
 
-        routes = self.runtime.connection_routes()
+        routes = snap.get("routes") or {}
         cfg = self.runtime.config_store.config
-        primary_ip = routes["local_ips"][0] if routes["local_ips"] else "127.0.0.1"
+        local_ips = routes.get("local_ips") or ["127.0.0.1"]
+        primary_ip = local_ips[0] if local_ips else "127.0.0.1"
         self.ip_lbl.config(text=f"{primary_ip}:{cfg.port}")
-        self.mdns_lbl.config(text=f"{routes['mdns_host']}:{cfg.port}" if routes["mdns_host"] else "mDNS Off")
+        mdns_host = routes.get("mdns_host")
+        self.mdns_lbl.config(text=f"{mdns_host}:{cfg.port}" if mdns_host else "mDNS Off")
         self.pin_lbl.config(text=cfg.pin)
-        self.dev_lbl.config(text=str(self.runtime.config_store.device_count))
-        self.job_lbl.config(text=self.runtime.job_queue.current_status_summary())
+        self.dev_lbl.config(text=str(snap.get("device_count", self.runtime.config_store.device_count)))
+        self.job_lbl.config(text=snap.get("job_summary") or self.runtime.job_queue.current_status_summary())
 
-        mode = routes["tunnel_mode"]
-        if routes["remote_active"] and routes["remote_url"]:
+        mode = routes.get("tunnel_mode", "none")
+        if routes.get("remote_active") and routes.get("remote_url"):
             label = {
                 "tailscale": "REMOTE: TAILSCALE ACTIVE",
                 "cloudflared_quick": "REMOTE: CLOUDFLARE HTTPS",
@@ -971,13 +1049,19 @@ class MinimalTrayApp:
     def _on_toggle_server(self) -> None:
         self.controller.toggle()
         self._refresh_ui()
+        self._trigger_snapshot_refresh()
 
     def _on_printer_selected(self, _event=None) -> None:
         chosen = self.printer_var.get()
         if chosen:
             self.runtime.config_store.set_selected_printer(chosen)
+            printers = self._snapshot.get("printers") or []
+            matched = next((p for p in printers if p.name == chosen), None)
+            if matched is not None:
+                self._snapshot["selected"] = matched
             self._update_caps_summary_async(chosen)
             self._refresh_ui()
+            self._trigger_snapshot_refresh()
 
     def _on_driver_prefs(self) -> None:
         chosen = self.printer_var.get()
@@ -993,6 +1077,7 @@ class MinimalTrayApp:
             return
         if messagebox.askyesno("Unpair Devices", "Remove all paired mobile devices?"):
             self.runtime.config_store.clear_devices()
+            self._snapshot["device_count"] = 0
             self._refresh_ui()
 
     def _on_qr_mode_changed(self, _event=None) -> None:
@@ -1210,6 +1295,7 @@ class MinimalTrayApp:
         self.root.lift()
         self.root.focus_force()
         self._refresh_ui()
+        self._trigger_snapshot_refresh()
 
     def hide_window(self) -> None:
         self.root.withdraw()

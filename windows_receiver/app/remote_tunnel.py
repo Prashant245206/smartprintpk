@@ -31,9 +31,21 @@ _TRYCF_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com", re.IGNORECASE)
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _RUN_VALUE_NAME = "smartprintpk"
 
+_NET_CACHE_LOCK = threading.Lock()
+_TS_IP_CACHE: tuple[float, Optional[str]] | None = None
+_CF_BIN_CACHE: tuple[float, Optional[str]] | None = None
+_TS_BIN_CACHE: tuple[float, Optional[str]] | None = None
+
 
 def detect_tailscale_ip() -> Optional[str]:
     """Return local Tailscale IPv4 (100.64.0.0/10) if active, else None."""
+    global _TS_IP_CACHE
+    now = time.monotonic()
+    with _NET_CACHE_LOCK:
+        if _TS_IP_CACHE and (now - _TS_IP_CACHE[0]) < 4.0:
+            return _TS_IP_CACHE[1]
+
+    found_ip: Optional[str] = None
     try:
         stats = psutil.net_if_stats()
         addrs = psutil.net_if_addrs()
@@ -49,53 +61,74 @@ def detect_tailscale_ip() -> Optional[str]:
                     ip = ipaddress.ip_address(a.address)
                 except ValueError:
                     continue
-                if ip in _CGNAT_NET and ("tailscale" in low or str(ip).startswith("100.")):
-                    if "tailscale" in low:
-                        return str(ip)
-        # Secondary pass in case interface was renamed
-        for iface, iface_addrs in addrs.items():
-            st = stats.get(iface)
-            if st and not st.isup:
-                continue
-            for a in iface_addrs:
-                if a.family != socket.AF_INET:
+                if ip in _CGNAT_NET and "tailscale" in low:
+                    found_ip = str(ip)
+                    break
+            if found_ip:
+                break
+        if not found_ip:
+            for iface, iface_addrs in addrs.items():
+                st = stats.get(iface)
+                if st and not st.isup:
                     continue
-                try:
-                    ip = ipaddress.ip_address(a.address)
-                    if ip in _CGNAT_NET:
-                        return str(ip)
-                except ValueError:
-                    continue
+                for a in iface_addrs:
+                    if a.family != socket.AF_INET:
+                        continue
+                    try:
+                        ip = ipaddress.ip_address(a.address)
+                        if ip in _CGNAT_NET:
+                            found_ip = str(ip)
+                            break
+                    except ValueError:
+                        continue
+                if found_ip:
+                    break
     except Exception:
         pass
-    return None
+    with _NET_CACHE_LOCK:
+        _TS_IP_CACHE = (time.monotonic(), found_ip)
+    return found_ip
 
 
 def find_cloudflared_binary() -> Optional[str]:
+    global _CF_BIN_CACHE
+    now = time.monotonic()
+    with _NET_CACHE_LOCK:
+        if _CF_BIN_CACHE and (now - _CF_BIN_CACHE[0]) < 30.0:
+            return _CF_BIN_CACHE[1]
     found = shutil.which("cloudflared")
-    if found:
-        return found
-    for candidate in (
-        r"C:\Program Files\cloudflared\cloudflared.exe",
-        r"C:\Program Files (x86)\cloudflared\cloudflared.exe",
-        str(Path.home() / "cloudflared.exe"),
-    ):
-        if Path(candidate).exists():
-            return candidate
-    return None
+    if not found:
+        for candidate in (
+            r"C:\Program Files\cloudflared\cloudflared.exe",
+            r"C:\Program Files (x86)\cloudflared\cloudflared.exe",
+            str(Path.home() / "cloudflared.exe"),
+        ):
+            if Path(candidate).exists():
+                found = candidate
+                break
+    with _NET_CACHE_LOCK:
+        _CF_BIN_CACHE = (time.monotonic(), found)
+    return found
 
 
 def find_tailscale_binary() -> Optional[str]:
+    global _TS_BIN_CACHE
+    now = time.monotonic()
+    with _NET_CACHE_LOCK:
+        if _TS_BIN_CACHE and (now - _TS_BIN_CACHE[0]) < 30.0:
+            return _TS_BIN_CACHE[1]
     found = shutil.which("tailscale")
-    if found:
-        return found
-    for candidate in (
-        r"C:\Program Files\Tailscale\tailscale.exe",
-        r"C:\Program Files (x86)\Tailscale\tailscale.exe",
-    ):
-        if Path(candidate).exists():
-            return candidate
-    return None
+    if not found:
+        for candidate in (
+            r"C:\Program Files\Tailscale\tailscale.exe",
+            r"C:\Program Files (x86)\Tailscale\tailscale.exe",
+        ):
+            if Path(candidate).exists():
+                found = candidate
+                break
+    with _NET_CACHE_LOCK:
+        _TS_BIN_CACHE = (time.monotonic(), found)
+    return found
 
 
 class RemoteTunnelManager:

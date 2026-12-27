@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Optional
 
 from PIL import Image
-import pypdfium2 as pdfium
 
 ALLOWED_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png"}
 PDF_MAGIC = b"%PDF-"
@@ -61,6 +60,8 @@ def validate_saved_file(path: Path, file_type: str) -> int:
         raise ValidationError("Uploaded file is empty.")
 
     if file_type == "pdf":
+        import pypdfium2 as pdfium
+
         doc = None
         try:
             doc = pdfium.PdfDocument(str(path))

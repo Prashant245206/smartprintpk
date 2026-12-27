@@ -25,7 +25,6 @@ from pathlib import Path
 from typing import Callable, List, Optional
 
 from PIL import Image, ImageOps, ImageWin
-import pypdfium2 as pdfium
 import win32con
 import win32print
 import win32ui
@@ -109,13 +108,18 @@ _GDI_LOCK = threading.Lock()
 _CAPS_CACHE_LOCK = threading.Lock()
 _CAPS_CACHE: dict[tuple[str, str], tuple[float, PrinterCapabilities]] = {}
 _CAPS_CACHE_TTL_SECONDS = 300.0  # 5-minute capability cache for ultra-fast /api/printers
+_PRINTER_LIST_LOCK = threading.Lock()
+_PRINTER_LIST_CACHE: tuple[float, List[PrinterInfo]] | None = None
+_PRINTER_LIST_TTL = 2.0
 
 
-def warm_printer_caches_async() -> None:
-    """Pre-warm Windows GDI capability cache in background so mobile connects instantaneously."""
+def warm_printer_caches_async(preferred_printer: Optional[str] = None) -> None:
+    """Pre-warm Windows GDI capability cache for the active printer only (fast & light)."""
     def _worker():
         try:
-            list_printers(include_capabilities=True)
+            active = resolve_selected_printer(preferred_printer)
+            if active is not None:
+                _query_capabilities(active.name, active.port_name, active.driver_name)
         except Exception:
             pass
 
@@ -319,6 +323,13 @@ def open_printer_preferences(printer_name: str) -> bool:
 
 def list_printers(include_capabilities: bool = True) -> List[PrinterInfo]:
     """Enumerate local and connected Windows printers."""
+    global _PRINTER_LIST_CACHE
+    if not include_capabilities:
+        now = time.monotonic()
+        with _PRINTER_LIST_LOCK:
+            if _PRINTER_LIST_CACHE and (now - _PRINTER_LIST_CACHE[0]) < _PRINTER_LIST_TTL:
+                return list(_PRINTER_LIST_CACHE[1])
+
     try:
         default_name = win32print.GetDefaultPrinter()
     except Exception:
@@ -355,6 +366,9 @@ def list_printers(include_capabilities: bool = True) -> List[PrinterInfo]:
         )
 
     items.sort(key=lambda pr: (not pr.is_preferred_m1005, not pr.is_connected, not pr.is_default, pr.name.lower()))
+    if not include_capabilities:
+        with _PRINTER_LIST_LOCK:
+            _PRINTER_LIST_CACHE = (time.monotonic(), list(items))
     return items
 
 
@@ -765,6 +779,8 @@ def print_document_gdi(
             manual_copies = 1 if (driver_copies == copies and copies > 1) else max(1, copies)
 
             if file_type == "pdf":
+                import pypdfium2 as pdfium
+
                 pdf_doc = pdfium.PdfDocument(str(file_path))
                 total_doc_pages = len(pdf_doc)
                 page_indices = parse_page_range(page_range, total_doc_pages)

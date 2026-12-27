@@ -13,6 +13,8 @@ from .config import APP_NAME, ConfigStore, get_app_data_dir
 from .server import ReceiverRuntime, ServerController
 
 _ERROR_ALREADY_EXISTS = 183
+_SHOW_EVENT_NAME = "Local\\smartprintpkShowWindowEvent"
+_EVENT_MODIFY_STATE = 0x0002
 
 
 def _acquire_single_instance_mutex(name: str = "Global\\smartprintpkReceiverMutex"):
@@ -24,6 +26,31 @@ def _acquire_single_instance_mutex(name: str = "Global\\smartprintpkReceiverMute
         return handle
     except Exception:
         return True  # Non-fatal fallback
+
+
+def _create_show_event():
+    if sys.platform != "win32":
+        return None
+    try:
+        return ctypes.windll.kernel32.CreateEventW(None, False, False, _SHOW_EVENT_NAME)
+    except Exception:
+        return None
+
+
+def _signal_existing_instance() -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        kernel32 = ctypes.windll.kernel32
+        ev = kernel32.OpenEventW(_EVENT_MODIFY_STATE, False, _SHOW_EVENT_NAME)
+        if ev:
+            try:
+                return bool(kernel32.SetEvent(ev))
+            finally:
+                kernel32.CloseHandle(ev)
+    except Exception:
+        pass
+    return False
 
 
 def _configure_logging() -> None:
@@ -72,17 +99,14 @@ def main() -> int:
     _configure_logging()
     mutex = _acquire_single_instance_mutex()
     if mutex is None:
-        logging.info("smartprintpk is already running; focusing existing window.")
+        logging.info("smartprintpk is already running; signaling existing instance.")
         if sys.platform == "win32" and not args.headless and not args.background:
-            try:
-                user32 = ctypes.windll.user32
-                hwnd = user32.FindWindowW(None, f"{APP_NAME} — Print Server")
-                if hwnd:
-                    user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-                    user32.SetForegroundWindow(hwnd)
-            except Exception:
-                pass
+            # Signal existing tray process to build & show its GUI cleanly on the Tk thread
+            # (never un-hide an unbuilt withdrawn tk.Tk window via raw ShowWindow!)
+            _signal_existing_instance()
         return 0
+
+    show_event = None if (args.headless or os.environ.get("PYTEST_CURRENT_TEST")) else _create_show_event()
 
     store = ConfigStore()
     if args.port is not None:
@@ -118,10 +142,16 @@ def main() -> int:
         controller,
         start_minimized=args.background,
         skip_install=args.no_install,
+        show_event=show_event,
     )
     try:
         gui.run()
     finally:
+        if isinstance(show_event, int) and show_event:
+            try:
+                ctypes.windll.kernel32.CloseHandle(show_event)
+            except Exception:
+                pass
         if isinstance(mutex, int) and mutex:
             try:
                 ctypes.windll.kernel32.CloseHandle(mutex)

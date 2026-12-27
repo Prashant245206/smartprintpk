@@ -25,6 +25,9 @@ logger = logging.getLogger("smartprint.network")
 
 _VIRTUAL_KEYWORDS = ("vmware", "virtualbox", "vethernet", "loopback", "hyper-v", "wsl", "bluetooth", "tailscale")
 _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+_IP_CACHE_LOCK = threading.Lock()
+_IP_CACHE: tuple[float, List[str]] | None = None
+_IP_CACHE_TTL = 3.0
 
 
 def get_local_ipv4_addresses() -> List[str]:
@@ -33,6 +36,12 @@ def get_local_ipv4_addresses() -> List[str]:
     Excludes loopback, APIPA (169.254.x.x), and Tailscale CGNAT (100.64.0.0/10)
     so LAN routes and remote mesh routes stay cleanly separated.
     """
+    global _IP_CACHE
+    now = time.monotonic()
+    with _IP_CACHE_LOCK:
+        if _IP_CACHE and (now - _IP_CACHE[0]) < _IP_CACHE_TTL:
+            return list(_IP_CACHE[1])
+
     scored: list[tuple[int, str]] = []
     try:
         stats = psutil.net_if_stats()
@@ -89,6 +98,8 @@ def get_local_ipv4_addresses() -> List[str]:
         if ip not in seen:
             seen.add(ip)
             result.append(ip)
+    with _IP_CACHE_LOCK:
+        _IP_CACHE = (time.monotonic(), list(result))
     return result
 
 
