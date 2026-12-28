@@ -22,6 +22,18 @@ class _ConnectivityScreenState extends State<ConnectivityScreen> {
   final _nameCtrl = TextEditingController(text: 'My Phone');
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final state = context.read<AppState>();
+      if (state.discoveredReceivers.isEmpty && !state.isDiscovering) {
+        state.discoverReceivers();
+      }
+    });
+  }
+
+  @override
   void dispose() {
     _ipCtrl.dispose();
     _portCtrl.dispose();
@@ -76,6 +88,45 @@ class _ConnectivityScreenState extends State<ConnectivityScreen> {
       ),
     );
     if (ok) _pinCtrl.clear();
+  }
+
+  Future<void> _quickPairDiscovered(ReceiverDevice r) async {
+    _ipCtrl.text = r.host;
+    _portCtrl.text = r.port.toString();
+    if (r.remoteUrl != null && r.remoteUrl!.isNotEmpty) {
+      _remoteCtrl.text = r.remoteUrl!;
+    }
+    if (_pinCtrl.text.trim().length >= 4) {
+      await _pair(r.host, r.port);
+      return;
+    }
+    final pinCtrl = TextEditingController();
+    final entered = await showDialog<String>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: Text('Pair with ${r.serverName}'),
+        content: TextField(
+          controller: pinCtrl,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(
+            labelText: '6-digit Pairing PIN',
+            hintText: 'Shown on smartprintpk Windows',
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, pinCtrl.text.trim()),
+            child: const Text('Pair Now'),
+          ),
+        ],
+      ),
+    );
+    if (entered != null && entered.length >= 4 && mounted) {
+      _pinCtrl.text = entered;
+      await _pair(r.host, r.port);
+    }
   }
 
   void _editRemoteUrl(ReceiverDevice d) {
@@ -145,6 +196,29 @@ class _ConnectivityScreenState extends State<ConnectivityScreen> {
           ),
           const SizedBox(height: 12),
 
+          if (state.needsRePair || (!state.serverOnline && state.lastError != null)) ...[
+            Card(
+              color: state.needsRePair
+                  ? AppTheme.warning.withOpacity(0.14)
+                  : AppTheme.danger.withOpacity(0.12),
+              margin: const EdgeInsets.only(bottom: 12),
+              child: ListTile(
+                leading: Icon(
+                  state.needsRePair ? Icons.vpn_key_rounded : Icons.wifi_off_rounded,
+                  color: state.needsRePair ? AppTheme.warning : AppTheme.danger,
+                ),
+                title: Text(
+                  state.needsRePair ? 'Re-Pairing Required' : 'Connection Diagnostic',
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                ),
+                subtitle: Text(
+                  state.lastError ?? 'Enter the Pairing PIN shown on smartprintpk Windows.',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+            ),
+          ],
+
           if (state.discoveredReceivers.isNotEmpty) ...[
             const Text('Discovered Receivers', style: TextStyle(fontWeight: FontWeight.w700)),
             const SizedBox(height: 6),
@@ -155,13 +229,9 @@ class _ConnectivityScreenState extends State<ConnectivityScreen> {
                   leading: const Icon(Icons.laptop_windows),
                   title: Text(r.serverName),
                   subtitle: Text('${r.host}:${r.port} • ${r.selectedPrinter ?? "No printer"}'),
-                  trailing: FilledButton.tonal(
-                    onPressed: () {
-                      _ipCtrl.text = r.host;
-                      _portCtrl.text = r.port.toString();
-                      if (r.remoteUrl != null) _remoteCtrl.text = r.remoteUrl!;
-                    },
-                    child: const Text('Use'),
+                  trailing: FilledButton(
+                    onPressed: () => _quickPairDiscovered(r),
+                    child: const Text('Pair'),
                   ),
                 ),
               ),

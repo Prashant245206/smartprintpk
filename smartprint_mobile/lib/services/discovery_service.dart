@@ -60,6 +60,11 @@ class DiscoveryService {
               serverName: (data['server_name'] ?? 'SmartPrint PC').toString(),
               host: host,
               port: (data['port'] as num?)?.toInt() ?? defaultHttpPort,
+              localIps: ips,
+              mdnsHost: data['mdns_host']?.toString(),
+              tailscaleIp: data['tailscale_ip']?.toString(),
+              remoteUrl: data['remote_url']?.toString(),
+              tunnelMode: (data['tunnel_mode'] ?? 'none').toString(),
               selectedPrinter: data['selected_printer']?.toString(),
               printerConnected: data['printer_connected'] == true,
             );
@@ -80,6 +85,8 @@ class DiscoveryService {
             final parts = addr.address.split('.');
             if (parts.length == 4) {
               targets.add('${parts[0]}.${parts[1]}.${parts[2]}.255');
+              // Also unicast directly to .1 gateway (handles iOS/Android hotspot & USB tethering)
+              targets.add('${parts[0]}.${parts[1]}.${parts[2]}.1');
             }
           }
         }
@@ -109,9 +116,16 @@ class DiscoveryService {
       discovery = await nsd.startDiscovery('_smartprint._tcp', autoResolve: true);
       discovery.addServiceListener((service, status) {
         if (status != nsd.ServiceStatus.found) return;
-        final host = service.addresses?.isNotEmpty == true
-            ? service.addresses!.first.address
-            : service.host;
+        String? ipv4Host;
+        final addrs = service.addresses ?? const [];
+        for (final a in addrs) {
+          if (a.type == InternetAddressType.IPv4 && !a.isLoopback) {
+            ipv4Host = a.address;
+            break;
+          }
+        }
+        final host = ipv4Host ??
+            ((service.host != null && !service.host!.contains(':')) ? service.host : null);
         if (host == null || host.isEmpty) return;
         final txt = service.txt ?? {};
         String readTxt(String k) {
@@ -148,32 +162,54 @@ class DiscoveryService {
   }
 
   Future<void> _probeKnownHotspotHost(Map<String, ReceiverDevice> found) async {
-    // Windows 10 Mobile Hotspot gateway is almost always 192.168.137.1
-    final client = HttpClient()..connectionTimeout = const Duration(milliseconds: 900);
+    final hostsToProbe = <String>{'192.168.137.1'};
     try {
-      final req = await client.getUrl(
-        Uri.parse('http://192.168.137.1:$defaultHttpPort/api/status'),
-      );
-      final resp = await req.close();
-      if (resp.statusCode == 200) {
-        final body = await resp.transform(utf8.decoder).join();
-        final data = jsonDecode(body) as Map<String, dynamic>;
-        final serverId = (data['server_id'] ?? '192.168.137.1').toString();
-        found.putIfAbsent(
-          serverId,
-          () => ReceiverDevice(
-            serverId: serverId,
-            serverName: (data['server_name'] ?? 'SmartPrint Hotspot PC').toString(),
-            host: '192.168.137.1',
-            port: (data['port'] as num?)?.toInt() ?? defaultHttpPort,
-            selectedPrinter: data['selected_printer']?.toString(),
-            printerConnected: data['printer_connected'] == true,
-          ),
-        );
+      final ifaces = await NetworkInterface.list(type: InternetAddressType.IPv4);
+      for (final iface in ifaces) {
+        for (final addr in iface.addresses) {
+          final parts = addr.address.split('.');
+          if (parts.length == 4 && !addr.isLoopback && !addr.address.startsWith('169.254.')) {
+            hostsToProbe.add('${parts[0]}.${parts[1]}.${parts[2]}.1');
+            if (hostsToProbe.length >= 4) break;
+          }
+        }
+        if (hostsToProbe.length >= 4) break;
       }
-    } catch (_) {
-    } finally {
-      client.close(force: true);
-    }
+    } catch (_) {}
+
+    await Future.wait(hostsToProbe.map((host) async {
+      final client = HttpClient()..connectionTimeout = const Duration(milliseconds: 1200);
+      try {
+        final req = await client.getUrl(
+          Uri.parse('http://$host:$defaultHttpPort/api/status'),
+        );
+        final resp = await req.close().timeout(const Duration(milliseconds: 1400));
+        if (resp.statusCode == 200) {
+          final body = await resp.transform(utf8.decoder).join();
+          final data = jsonDecode(body) as Map<String, dynamic>;
+          final serverId = (data['server_id'] ?? host).toString();
+          final ips = (data['local_ips'] as List?)?.map((e) => e.toString()).toList() ?? [];
+          found.putIfAbsent(
+            serverId,
+            () => ReceiverDevice(
+              serverId: serverId,
+              serverName: (data['server_name'] ?? 'SmartPrint Hotspot PC').toString(),
+              host: host,
+              port: (data['port'] as num?)?.toInt() ?? defaultHttpPort,
+              localIps: ips,
+              mdnsHost: data['mdns_host']?.toString(),
+              tailscaleIp: data['tailscale_ip']?.toString(),
+              remoteUrl: data['remote_url']?.toString(),
+              tunnelMode: (data['tunnel_mode'] ?? 'none').toString(),
+              selectedPrinter: data['selected_printer']?.toString(),
+              printerConnected: data['printer_connected'] == true,
+            ),
+          );
+        }
+      } catch (_) {
+      } finally {
+        client.close(force: true);
+      }
+    }));
   }
 }

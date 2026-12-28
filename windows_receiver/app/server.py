@@ -499,6 +499,7 @@ class ServerController:
         self._server: Optional[uvicorn.Server] = None
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
+        self._stop_requested = False
         self.last_error: Optional[str] = None
 
     @property
@@ -529,14 +530,24 @@ class ServerController:
                 self.runtime.remote_tunnel.start()
 
             def _serve() -> None:
-                try:
-                    self._server.run()
-                except Exception as exc:
-                    self.last_error = str(exc)
-                    logger.error("Server crashed: %s", exc)
-                finally:
-                    self.runtime._emit_change()
+                for attempt in range(8):
+                    if self._stop_requested:
+                        break
+                    try:
+                        # Re-create server per retry in case previous attempt raised SystemExit(1) on port bind
+                        if attempt > 0:
+                            self._server = uvicorn.Server(uv_config)
+                        self._server.run()
+                        break
+                    except BaseException as exc:
+                        self.last_error = f"HTTP server bind/run error: {exc}"
+                        logger.error("Server error (attempt %d/8): %s", attempt + 1, exc)
+                        if self._stop_requested or attempt == 7:
+                            break
+                        time.sleep(1.0)
+                self.runtime._emit_change()
 
+            self._stop_requested = False
             self._thread = threading.Thread(target=_serve, name="smartprint-uvicorn", daemon=True)
             self._thread.start()
             self.runtime._emit_change()
@@ -544,6 +555,7 @@ class ServerController:
 
     def stop(self) -> None:
         with self._lock:
+            self._stop_requested = True
             self.runtime.remote_tunnel.stop()
             self.runtime.discovery.stop()
             if self._server is not None:

@@ -142,3 +142,10 @@ def test_pystray_printer_menu_items_valid_signatures():
     assert all(isinstance(it, pystray.MenuItem) for it in items)
     assert items[0].checked is True
     assert items[1].checked is False
+
+
+def test_network_excludes_vmware_virtual_adapters():
+    from app.network import _VIRTUAL_KEYWORDS
+
+    for name in ("VMware Network Adapter VMnet1", "VMware Network Adapter VMnet8", "VirtualBox Host-Only"):
+        assert any(k in name.lower() for k in _VIRTUAL_KEYWORDS)

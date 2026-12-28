@@ -1029,12 +1029,13 @@ class MinimalTrayApp:
 
         if self._firewall_ok is True:
             self.fw_lbl.config(text="Firewall: Allowed", fg=OK)
-            self.fw_btn.config(text="Re-apply")
+            self.fw_btn.config(text="Re-apply", bg=BTN_DARK, fg=TEXT)
         elif self._firewall_ok is False:
-            self.fw_lbl.config(text="Firewall: Needs Allow", fg=AMBER)
-            self.fw_btn.config(text="Allow")
+            self.fw_lbl.config(text="Firewall: Blocking Mobile!", fg=AMBER)
+            self.fw_btn.config(text="Fix Firewall!", bg=AMBER, fg="#000000")
         else:
             self.fw_lbl.config(text=self._firewall_text, fg=MUTED)
+            self.fw_btn.config(bg=BTN_DARK, fg=TEXT)
 
         display_url, qr_payload = self._build_qr_target(routes)
         self._current_qr_link = qr_payload

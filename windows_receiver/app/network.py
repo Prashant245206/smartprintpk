@@ -23,7 +23,20 @@ from .config import APP_VERSION, DISCOVERY_MAGIC, DISCOVERY_PORT
 
 logger = logging.getLogger("smartprint.network")
 
-_VIRTUAL_KEYWORDS = ("vmware", "virtualbox", "vethernet", "loopback", "hyper-v", "wsl", "bluetooth", "tailscale")
+_VIRTUAL_KEYWORDS = (
+    "vmware",
+    "vmnet",
+    "virtualbox",
+    "vbox",
+    "virtual",
+    "vethernet",
+    "loopback",
+    "hyper-v",
+    "wsl",
+    "bluetooth",
+    "tailscale",
+    "npcap",
+)
 _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 _IP_CACHE_LOCK = threading.Lock()
 _IP_CACHE: tuple[float, List[str]] | None = None
@@ -74,7 +87,7 @@ def get_local_ipv4_addresses() -> List[str]:
                 elif "ethernet" in low:
                     score = 75
                 if any(k in low for k in _VIRTUAL_KEYWORDS):
-                    score -= 40
+                    continue  # Exclude VMware/VirtualBox/WSL adapters from LAN/QR/mDNS lists
                 scored.append((score, ip))
     except Exception as exc:
         logger.debug("Interface enumeration failed: %s", exc)

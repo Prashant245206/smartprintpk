@@ -9,6 +9,7 @@ import '../widgets/job_card.dart';
 import '../widgets/printer_picker_sheet.dart';
 import '../widgets/status_badge.dart';
 import 'aadhaar_card_screen.dart';
+import 'connectivity_screen.dart';
 import 'document_scanner_screen.dart';
 import 'image_tools_screen.dart';
 import 'pdf_tools_screen.dart';
@@ -136,40 +137,50 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           ),
                         ),
                       ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withOpacity(0.14),
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(
-                            color: state.serverOnline
-                                ? const Color(0xFF34D399)
-                                : const Color(0xFFFCA5A5),
-                          ),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(20),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute(builder: (_) => const ConnectivityScreen()),
                         ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 7,
-                              height: 7,
-                              decoration: BoxDecoration(
-                                color: state.serverOnline
-                                    ? const Color(0xFF34D399)
-                                    : const Color(0xFFFCA5A5),
-                                shape: BoxShape.circle,
-                              ),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withOpacity(0.14),
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: state.needsRePair
+                                  ? const Color(0xFFFCD34D)
+                                  : state.serverOnline
+                                      ? const Color(0xFF34D399)
+                                      : const Color(0xFFFCA5A5),
                             ),
-                            const SizedBox(width: 6),
-                            Text(
-                              state.serverOnline ? state.activeRouteLabel : 'Offline',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 7,
+                                height: 7,
+                                decoration: BoxDecoration(
+                                  color: state.needsRePair
+                                      ? const Color(0xFFFCD34D)
+                                      : state.serverOnline
+                                          ? const Color(0xFF34D399)
+                                          : const Color(0xFFFCA5A5),
+                                  shape: BoxShape.circle,
+                                ),
                               ),
-                            ),
-                          ],
+                              const SizedBox(width: 6),
+                              Text(
+                                state.serverOnline ? state.activeRouteLabel : 'Offline',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                       if (_printerBannerMinimized) ...[

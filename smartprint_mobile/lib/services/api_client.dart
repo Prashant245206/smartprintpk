@@ -21,10 +21,18 @@ class ApiException implements Exception {
 }
 
 class SmartPrintApiClient {
-  static final http.Client _http = http.Client();
+  static http.Client _http = http.Client();
   final Duration timeout;
 
   const SmartPrintApiClient({this.timeout = const Duration(seconds: 7)});
+
+  /// Purges stale keep-alive sockets after Wi-Fi / Hotspot / 4G network switches.
+  static void resetConnections() {
+    try {
+      _http.close();
+    } catch (_) {}
+    _http = http.Client();
+  }
 
   Map<String, String> _headers(String? token) => {
         if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
@@ -44,7 +52,7 @@ class SmartPrintApiClient {
   Future<bool> pingBaseUrl(String baseUrl, {Duration? probeTimeout}) async {
     final isHttps = baseUrl.startsWith('https://');
     final dur = probeTimeout ??
-        (isHttps ? const Duration(milliseconds: 2200) : const Duration(milliseconds: 750));
+        (isHttps ? const Duration(milliseconds: 5000) : const Duration(milliseconds: 1800));
     try {
       final resp = await _http.get(Uri.parse('$baseUrl/api/ping')).timeout(dur);
       if (resp.statusCode == 200) return true;
@@ -108,14 +116,37 @@ class SmartPrintApiClient {
 
     final hitLocal = await _raceFirstReachable(
       localUrls,
-      const Duration(milliseconds: 750),
+      const Duration(milliseconds: 1800),
     );
     if (hitLocal != null) return hitLocal;
 
-    return _raceFirstReachable(
+    final hitRemote = await _raceFirstReachable(
       remoteUrls,
-      const Duration(milliseconds: 2200),
+      const Duration(milliseconds: 5000),
     );
+    if (hitRemote == null) {
+      resetConnections();
+    }
+    return hitRemote;
+  }
+
+  /// Races candidate pairing URLs (local LAN/Hotspot first, then mDNS/Remote HTTPS)
+  /// so QR pairing succeeds right away without stalling 7s on a dead route.
+  Future<String?> resolveBestPairingUrl(List<String> candidates) async {
+    final local = <String>[];
+    final remote = <String>[];
+    for (final raw in candidates) {
+      final u = raw.trim().replaceAll(RegExp(r'/+$'), '');
+      if (u.isEmpty) continue;
+      if (u.startsWith('https://') || u.contains('.local')) {
+        if (!remote.contains(u)) remote.add(u);
+      } else {
+        if (!local.contains(u)) local.add(u);
+      }
+    }
+    final hitLocal = await _raceFirstReachable(local, const Duration(milliseconds: 1800));
+    if (hitLocal != null) return hitLocal;
+    return _raceFirstReachable(remote, const Duration(milliseconds: 5000));
   }
 
   Future<Map<String, dynamic>> getStatusByUrl(String baseUrl) async {
@@ -140,7 +171,7 @@ class SmartPrintApiClient {
   }) async {
     final cleanBase = baseUrl.replaceAll(RegExp(r'/+$'), '');
     final uri = Uri.parse('$cleanBase/api/pair');
-    final resp = await http
+    final resp = await _http
         .post(
           uri,
           headers: {'Content-Type': 'application/json'},
@@ -206,7 +237,7 @@ class SmartPrintApiClient {
   /// Refreshes latest network routes (LAN IPs, mDNS, Tailscale, Remote HTTPS) from API v2.0.
   Future<Map<String, dynamic>?> getConnectInfo(ReceiverDevice device) async {
     try {
-      final resp = await http
+      final resp = await _http
           .get(
             Uri.parse('${device.baseUrl}/api/connect-info'),
             headers: _headers(device.token),
@@ -304,7 +335,7 @@ class SmartPrintApiClient {
 
   Future<PrintJob> cancelJob(ReceiverDevice device, String jobId) async {
     final uri = Uri.parse('${device.baseUrl}/api/jobs/$jobId');
-    final resp = await http.delete(uri, headers: _headers(device.token)).timeout(timeout);
+    final resp = await _http.delete(uri, headers: _headers(device.token)).timeout(timeout);
     if (resp.statusCode != 200) {
       throw ApiException(resp.statusCode, _extractError(resp));
     }

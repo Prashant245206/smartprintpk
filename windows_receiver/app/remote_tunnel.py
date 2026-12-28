@@ -396,24 +396,33 @@ def check_firewall_rules(http_port: int = 8765, discovery_port: int = 8766) -> t
         )
         if "OK" in (res.stdout or ""):
             return True, "Firewall: Allowed"
-        return False, "Firewall: Not Configured"
+        return False, "Firewall: Blocking Mobile!"
     except Exception:
         return False, "Firewall: Unknown"
 
 
 def request_firewall_allow(http_port: int = 8765, discovery_port: int = 8766) -> bool:
-    """Trigger UAC-elevated PowerShell command adding LAN/Private/Public firewall rules."""
+    """Trigger UAC-elevated PowerShell command adding LAN/Private/Public port + exe firewall rules."""
     if os.name != "nt":
         return False
     try:
         import ctypes
+
+        exe_rule = ""
+        if getattr(sys, "frozen", False):
+            exe_esc = str(Path(sys.executable).resolve()).replace("'", "''")
+            exe_rule = (
+                f"Get-NetFirewallRule -DisplayName 'smartprintpk App' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; "
+                f"New-NetFirewallRule -DisplayName 'smartprintpk App' -Direction Inbound -Action Allow -Program '{exe_esc}' -Profile Private,Domain,Public | Out-Null; "
+            )
 
         cmd = (
             f"-NoProfile -ExecutionPolicy Bypass -Command \""
             f"Get-NetFirewallRule -DisplayName 'SmartPrint Receiver (TCP {http_port})','SmartPrint Discovery (UDP {discovery_port})' "
             f"-ErrorAction SilentlyContinue | Remove-NetFirewallRule; "
             f"New-NetFirewallRule -DisplayName 'SmartPrint Receiver (TCP {http_port})' -Direction Inbound -Action Allow -Protocol TCP -LocalPort {http_port} -Profile Private,Domain,Public | Out-Null; "
-            f"New-NetFirewallRule -DisplayName 'SmartPrint Discovery (UDP {discovery_port})' -Direction Inbound -Action Allow -Protocol UDP -LocalPort {discovery_port} -Profile Private,Domain,Public | Out-Null\""
+            f"New-NetFirewallRule -DisplayName 'SmartPrint Discovery (UDP {discovery_port})' -Direction Inbound -Action Allow -Protocol UDP -LocalPort {discovery_port} -Profile Private,Domain,Public | Out-Null; "
+            f"{exe_rule}\""
         )
         rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", cmd, None, 0)
         return int(rc) > 32

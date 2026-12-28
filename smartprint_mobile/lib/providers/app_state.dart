@@ -39,6 +39,7 @@ class AppState extends ChangeNotifier {
 
   bool serverOnline = false;
   bool printerConnected = false;
+  bool needsRePair = false;
   bool isDiscovering = false;
   bool isSubmitting = false;
   String activeRouteLabel = 'Offline';
@@ -85,6 +86,8 @@ class AppState extends ChangeNotifier {
 
     if (activeReceiver != null) {
       await refreshConnectionAndJobs();
+    } else {
+      unawaited(discoverReceivers());
     }
     _startPolling();
   }
@@ -166,8 +169,15 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return false;
     }
+    final candidates = <String>[
+      parsed.baseUrl,
+      if (parsed.scheme == 'http') 'http://smartprintpk.local:${parsed.port}',
+      if (parsed.scheme == 'http') 'http://192.168.137.1:${parsed.port}',
+      if (parsed.remoteUrl != null && parsed.remoteUrl!.isNotEmpty) parsed.remoteUrl!,
+    ];
+    final reachable = await api.resolveBestPairingUrl(candidates);
     return pairWithUrl(
-      baseUrl: parsed.baseUrl,
+      baseUrl: reachable ?? parsed.baseUrl,
       pin: parsed.pin!,
       deviceName: deviceName,
       remoteUrl: parsed.remoteUrl,
@@ -266,6 +276,7 @@ class AppState extends ChangeNotifier {
       await storage.saveActiveServerId(activeReceiver?.serverId);
       serverOnline = false;
       printerConnected = false;
+      needsRePair = false;
       activeRouteLabel = 'Offline';
       printers = [];
       selectedPrinter = null;
@@ -278,13 +289,45 @@ class AppState extends ChangeNotifier {
     if (rec == null) return;
     try {
       // Hybrid failover: probes LAN -> smartprintpk.local -> Tailscale -> Remote HTTPS
-      final reachableUrl = await api.resolveBestBaseUrl(rec);
+      var reachableUrl = await api.resolveBestBaseUrl(rec);
+
+      // Self-heal DHCP IP changes automatically via fast LAN/Hotspot discovery
+      if (reachableUrl == null) {
+        try {
+          final found = await discovery.discover(timeout: const Duration(milliseconds: 1300));
+          ReceiverDevice? match = found.cast<ReceiverDevice?>().firstWhere(
+                (d) => d?.serverId == rec!.serverId,
+                orElse: () => null,
+              );
+          match ??= (found.length == 1) ? found.first : null;
+          if (match != null) {
+            final healedIps = <String>{
+              match.host,
+              ...match.localIps,
+              ...rec.localIps,
+            }.toList();
+            rec = rec.copyWith(
+              host: match.host,
+              port: match.port,
+              localIps: healedIps,
+              mdnsHost: match.mdnsHost ?? rec.mdnsHost,
+              tailscaleIp: match.tailscaleIp ?? rec.tailscaleIp,
+              remoteUrl: match.remoteUrl ?? rec.remoteUrl,
+              activeBaseUrl: 'http://${match.host}:${match.port}',
+            );
+            reachableUrl = await api.resolveBestBaseUrl(rec);
+          }
+        } catch (_) {}
+      }
+
       if (reachableUrl == null) {
         serverOnline = false;
         printerConnected = false;
+        needsRePair = false;
         activeRouteLabel = 'Offline';
         if (!silent) {
-          lastError = 'Receiver unreachable on local Wi-Fi or remote URL.';
+          lastError =
+              'Cannot reach Windows receiver. Check Wi-Fi/Hotspot, Windows Firewall (Fix Firewall!), or Remote URL.';
         }
         notifyListeners();
         return;
@@ -337,11 +380,28 @@ class AppState extends ChangeNotifier {
 
         serverJobs = jobs;
         _mergeJobsIntoHistory(jobs);
+        needsRePair = false;
 
         // Auto-flush any offline outbox jobs now that the receiver is back online!
         unawaited(_flushOfflineOutbox());
+      } else {
+        needsRePair = true;
+        activeRouteLabel = 'Tap to Pair';
       }
       if (!silent) lastError = null;
+    } on ApiException catch (e) {
+      if (e.statusCode == 401 || e.statusCode == 403) {
+        serverOnline = true;
+        printerConnected = false;
+        needsRePair = true;
+        activeRouteLabel = 'Needs Pairing';
+        lastError = 'Device unpaired on Windows. Scan QR or enter Pairing PIN to reconnect.';
+      } else {
+        serverOnline = false;
+        printerConnected = false;
+        activeRouteLabel = 'Offline';
+        if (!silent) lastError = e.message;
+      }
     } catch (e) {
       serverOnline = false;
       printerConnected = false;
