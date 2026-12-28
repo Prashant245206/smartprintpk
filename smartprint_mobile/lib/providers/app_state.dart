@@ -285,8 +285,9 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> refreshConnectionAndJobs({bool silent = false}) async {
-    var rec = activeReceiver;
-    if (rec == null) return;
+    final initialRec = activeReceiver;
+    if (initialRec == null) return;
+    ReceiverDevice rec = initialRec;
     try {
       // Hybrid failover: probes LAN -> smartprintpk.local -> Tailscale -> Remote HTTPS
       var reachableUrl = await api.resolveBestBaseUrl(rec);
@@ -296,7 +297,7 @@ class AppState extends ChangeNotifier {
         try {
           final found = await discovery.discover(timeout: const Duration(milliseconds: 1300));
           ReceiverDevice? match = found.cast<ReceiverDevice?>().firstWhere(
-                (d) => d?.serverId == rec!.serverId,
+                (d) => d?.serverId == initialRec.serverId,
                 orElse: () => null,
               );
           match ??= (found.length == 1) ? found.first : null;
@@ -352,7 +353,7 @@ class AppState extends ChangeNotifier {
         activeBaseUrl: reachableUrl,
       );
       activeReceiver = rec;
-      final idx = savedReceivers.indexWhere((r) => r.serverId == rec!.serverId);
+      final idx = savedReceivers.indexWhere((r) => r.serverId == rec.serverId);
       if (idx >= 0) savedReceivers[idx] = rec;
       unawaited(storage.saveReceivers(savedReceivers));
 
