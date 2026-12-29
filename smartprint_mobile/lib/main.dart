@@ -3,10 +3,12 @@ import 'package:provider/provider.dart';
 
 import 'providers/app_state.dart';
 import 'screens/home_shell.dart';
+import 'services/app_update_service.dart';
 import 'theme/app_theme.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await AppVersion.syncWithNative();
   runApp(
     ChangeNotifierProvider(
       create: (_) => AppState()..init(),

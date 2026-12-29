@@ -9,11 +9,30 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Central version descriptor — keep synced with pubspec.yaml & android/app/build.gradle.
+/// Central version descriptor — synced automatically with Android PackageInfo at runtime.
 class AppVersion {
-  static const String version = '3.4.9';
-  static const int buildNumber = 21;
-  static const String display = '$version+$buildNumber';
+  static String version = '3.5.1';
+  static int buildNumber = 23;
+  static String get display => '$version+$buildNumber';
+  static bool _synced = false;
+
+  static Future<void> syncWithNative() async {
+    if (_synced || !Platform.isAndroid) return;
+    _synced = true;
+    try {
+      final raw = await AppUpdateService._installerChannel
+          .invokeMapMethod<String, dynamic>('getInstalledAppVersion');
+      if (raw == null) return;
+      final vName = AppUpdateService.normalizeVersion((raw['versionName'] ?? '').toString());
+      final vCode = (raw['versionCode'] as num?)?.toInt();
+      if (vName != null && vName.isNotEmpty) {
+        version = vName;
+      }
+      if (vCode != null && vCode > 0) {
+        buildNumber = vCode;
+      }
+    } catch (_) {}
+  }
 }
 
 class AppUpdateInfo {
@@ -226,6 +245,7 @@ class AppUpdateService {
     bool ignoreSkipped = false,
     bool throwOnNetworkError = false,
   }) async {
+    await AppVersion.syncWithNative();
     Object? lastError;
     AppUpdateInfo? info;
     var resolvedCleanly = false;
@@ -233,7 +253,7 @@ class AppUpdateService {
     try {
       final resp = await http.get(
         Uri.parse(latestReleaseApiUrl),
-        headers: const {
+        headers: {
           'Accept': 'application/vnd.github+json',
           'User-Agent': 'smartprintpk-mobile/${AppVersion.version}',
         },

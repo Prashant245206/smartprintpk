@@ -26,6 +26,25 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, installerChannel)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "getInstalledAppVersion" -> {
+                        try {
+                            val info = packageManager.getPackageInfo(packageName, 0)
+                            val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                info.longVersionCode
+                            } else {
+                                @Suppress("DEPRECATION")
+                                info.versionCode.toLong()
+                            }
+                            result.success(
+                                mapOf(
+                                    "versionName" to (info.versionName ?: ""),
+                                    "versionCode" to code,
+                                )
+                            )
+                        } catch (_: Exception) {
+                            result.success(null)
+                        }
+                    }
                     "inspectApkCompatibility" -> {
                         val apkPath = call.argument<String>("apkPath")
                         if (apkPath.isNullOrBlank()) {

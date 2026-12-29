@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smartprint_mobile/services/app_update_service.dart';
 
@@ -82,5 +84,14 @@ void main() {
     expect(rel!.version, '3.5.0');
 
     expect(AppUpdateService.infoFromRedirectLocation('https://github.com/Prashant245206/smartprintpk'), isNull);
+  });
+
+  test('AppVersion stays in sync with pubspec.yaml', () {
+    final pubspec = File('pubspec.yaml').readAsStringSync();
+    final match = RegExp(r'^version:\s*([0-9]+\.[0-9]+\.[0-9]+)\+([0-9]+)', multiLine: true)
+        .firstMatch(pubspec);
+    expect(match, isNotNull);
+    expect(AppVersion.version, match!.group(1));
+    expect(AppVersion.buildNumber, int.parse(match.group(2)!));
   });
 }
