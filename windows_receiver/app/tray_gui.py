@@ -689,7 +689,7 @@ class MinimalTrayApp:
         ).pack(pady=(self._px(14), self._px(1)))
         tk.Label(
             right,
-            text="Any iPhone or Android Camera",
+            text="Camera: Pair or Download APK",
             font=self._font("Segoe UI", 8),
             fg=MUTED,
             bg=CARD,
@@ -701,7 +701,7 @@ class MinimalTrayApp:
             textvariable=self.qr_mode_var,
             state="readonly",
             style="Dark.TCombobox",
-            values=["auto", "local", "mdns", "tailscale", "remote"],
+            values=["auto", "local", "mdns", "tailscale", "remote", "download apk"],
             width=18,
             font=self._font("Segoe UI", 8),
         )
@@ -798,6 +798,10 @@ class MinimalTrayApp:
 
     def _build_qr_target(self, routes: dict) -> tuple[str, str]:
         mode = (self.runtime.config_store.config.qr_mode or "auto").lower()
+        if mode in ("download apk", "apk"):
+            apk_url = "https://github.com/Prashant245206/smartprintpk/releases/latest/download/smartprintpk.apk"
+            return "Download Android APK (latest)", apk_url
+
         pin = self.runtime.config_store.config.pin
         port = self.runtime.config_store.config.port
         remote_url = routes.get("remote_url")

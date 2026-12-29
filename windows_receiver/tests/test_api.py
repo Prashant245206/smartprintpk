@@ -247,10 +247,11 @@ def test_v11_hybrid_routes_pwa_and_qr(env):
     assert client.get("/api/ping").status_code == 200
     assert client.get("/api/ping").text == "ok"
 
-    # PWA web UI + manifest + icon
+    # PWA web UI + manifest + icon + direct mobile APK download link
     home = client.get("/")
     assert home.status_code == 200
     assert "urlPin" in home.text and "manifest.json" in home.text
+    assert "smartprintpk.apk" in home.text
     assert client.get("/manifest.json").status_code == 200
     assert client.get("/icon.svg").status_code == 200
 

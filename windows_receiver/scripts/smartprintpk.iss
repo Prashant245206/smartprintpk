@@ -47,6 +47,6 @@ var
   ResultCode: Integer;
 begin
   Exec('taskkill.exe', '/F /IM smartprintpk.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(350);
+  Sleep(800);
   Result := True;
 end;

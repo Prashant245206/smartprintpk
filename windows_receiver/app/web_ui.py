@@ -75,6 +75,8 @@ INDEX_HTML = """<!doctype html>
   button{background:linear-gradient(135deg,var(--accent),var(--accent2));border:none;font-weight:700;cursor:pointer;margin-top:14px;padding:13px;border-radius:12px;color:#fff}
   button:disabled{opacity:.55;cursor:not-allowed}
   .btn-ghost{background:#1e293b;border:1px solid var(--border);font-weight:500;padding:7px 11px;width:auto;margin:0;font-size:.8rem;border-radius:9px}
+  .btn-link{display:inline-flex;align-items:center;justify-content:center;text-decoration:none;background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;font-weight:700;padding:10px 13px;border-radius:11px;font-size:.88rem;flex:1}
+  .btn-link.sec{background:#1e293b;border:1px solid var(--border);font-weight:600;flex:0 0 auto}
   .btn-danger{background:var(--err);padding:6px 10px;width:auto;margin:0;font-size:.78rem;border-radius:8px}
   .row{display:flex;gap:10px;align-items:center}
   .row>*{flex:1}
@@ -101,6 +103,20 @@ INDEX_HTML = """<!doctype html>
       </div>
     </div>
     <span class="badge" id="connBadge">...</span>
+  </div>
+
+  <div class="card" id="appDlCard">
+    <div class="between">
+      <div>
+        <strong>Get smartprintpk Mobile App</strong>
+        <div class="sub">Install the Android app for Photo Studio, Aadhaar &amp; SmartScan</div>
+      </div>
+      <button class="btn-ghost" onclick="document.getElementById('appDlCard').classList.add('hidden')">Hide</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <a class="btn-link" href="https://github.com/Prashant245206/smartprintpk/releases/latest/download/smartprintpk.apk">Download Android App (.apk)</a>
+      <a class="btn-link sec" href="https://github.com/Prashant245206/smartprintpk/releases/latest" target="_blank" rel="noopener">All / iOS</a>
+    </div>
   </div>
 
   <div class="card" id="pairCard">
