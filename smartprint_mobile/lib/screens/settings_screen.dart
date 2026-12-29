@@ -76,7 +76,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         await AppUpdateDialog.show(context, info, service: _updateService);
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+          SnackBar(
             content: Text('smartprintpk v${AppVersion.version} is already up to date.'),
           ),
         );
@@ -458,9 +458,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           Card(
             child: Column(
               children: [
-                const ListTile(
-                  leading: Icon(Icons.info_outline_rounded),
-                  title: Text('smartprintpk Mobile'),
+                ListTile(
+                  leading: const Icon(Icons.info_outline_rounded),
+                  title: const Text('smartprintpk Mobile'),
                   subtitle: Text(
                     'Version ${AppVersion.version} (build ${AppVersion.buildNumber}) • Windows Receiver API v2.0',
                   ),
