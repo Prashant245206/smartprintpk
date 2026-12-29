@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:path/path.dart' as p;
 
 import '../models/print_job.dart';
@@ -21,17 +22,23 @@ class ApiException implements Exception {
 }
 
 class SmartPrintApiClient {
-  static http.Client _http = http.Client();
+  static http.Client _createClient() => IOClient(
+        HttpClient()
+          ..connectionTimeout = const Duration(seconds: 4)
+          ..idleTimeout = const Duration(seconds: 10),
+      );
+
+  static http.Client _http = _createClient();
   final Duration timeout;
 
-  const SmartPrintApiClient({this.timeout = const Duration(seconds: 7)});
+  const SmartPrintApiClient({this.timeout = const Duration(seconds: 8)});
 
   /// Purges stale keep-alive sockets after Wi-Fi / Hotspot / 4G network switches.
   static void resetConnections() {
     try {
       _http.close();
     } catch (_) {}
-    _http = http.Client();
+    _http = _createClient();
   }
 
   Map<String, String> _headers(String? token) => {
@@ -146,7 +153,7 @@ class SmartPrintApiClient {
     }
     final hitLocal = await _raceFirstReachable(local, const Duration(milliseconds: 1800));
     if (hitLocal != null) return hitLocal;
-    return _raceFirstReachable(remote, const Duration(milliseconds: 5000));
+    return _raceFirstReachable(remote, const Duration(milliseconds: 8000));
   }
 
   Future<Map<String, dynamic>> getStatusByUrl(String baseUrl) async {

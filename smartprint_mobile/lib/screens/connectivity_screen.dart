@@ -338,7 +338,9 @@ class _ConnectivityScreenState extends State<ConnectivityScreen> {
                       if (active)
                         StatusBadge(
                           label: state.serverOnline ? state.activeRouteLabel : 'Offline',
-                          color: state.serverOnline ? AppTheme.success : AppTheme.warning,
+                          color: (state.serverOnline && !state.needsRePair)
+                              ? AppTheme.success
+                              : AppTheme.warning,
                         )
                       else
                         TextButton(

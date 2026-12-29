@@ -252,6 +252,7 @@ class RemoteTunnelManager:
         self._notify()
 
     def _run_loop(self, cf_bin: str) -> None:
+        self._cleanup_orphan_tunnels()
         failures = 0
         while not self._stop_event.is_set():
             with self._lock:
@@ -311,6 +312,26 @@ class RemoteTunnelManager:
                 delay = min(5.0 * failures, 30.0) if not got_url else 5.0
                 self._notify()
                 self._stop_event.wait(delay)
+
+    def _cleanup_orphan_tunnels(self) -> None:
+        """Stop any leftover cloudflared quick-tunnel processes pointing at our port."""
+        target_arg = f"http://127.0.0.1:{self.local_port}"
+        own_pid = self._proc.pid if self._proc is not None else None
+        try:
+            for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+                try:
+                    if own_pid is not None and proc.info.get("pid") == own_pid:
+                        continue
+                    name = (proc.info.get("name") or "").lower()
+                    if not name.startswith("cloudflared"):
+                        continue
+                    cmd = " ".join(proc.info.get("cmdline") or [])
+                    if target_arg in cmd:
+                        proc.terminate()
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
     def _notify(self) -> None:
         if self._on_change:
@@ -375,30 +396,40 @@ def set_startup_enabled(enabled: bool, exe_override: Optional[Path] = None) -> b
 
 # ---- Windows Firewall Check & Elevated Allow Helper ----
 
-def check_firewall_rules(http_port: int = 8765, discovery_port: int = 8766) -> tuple[bool, str]:
-    """Check if SmartPrint inbound firewall rules exist (safe to call in bg thread)."""
-    if os.name != "nt":
-        return True, "OK"
-    creationflags = 0x08000000
+def _netsh_rule_allowed(rule_name: str) -> Optional[bool]:
+    """Query a firewall rule via netsh (works without Administrator elevation)."""
     try:
         res = subprocess.run(
-            [
-                "powershell",
-                "-NoProfile",
-                "-Command",
-                f"$r = Get-NetFirewallRule -DisplayName 'SmartPrint Receiver (TCP {http_port})' "
-                f"-ErrorAction SilentlyContinue; if ($r -and $r.Enabled -eq 'True') {{ 'OK' }} else {{ 'MISSING' }}",
-            ],
+            ["netsh", "advfirewall", "firewall", "show", "rule", f"name={rule_name}"],
             capture_output=True,
             text=True,
-            timeout=6,
-            creationflags=creationflags,
+            timeout=5,
+            creationflags=0x08000000,
         )
-        if "OK" in (res.stdout or ""):
-            return True, "Firewall: Allowed"
-        return False, "Firewall: Blocking Mobile!"
+        out = res.stdout or ""
+        if res.returncode != 0 or not out.strip():
+            return False
+        has_yes = "Yes" in out
+        has_allow = "Allow" in out
+        has_block = "Block" in out
+        if has_block and not has_allow:
+            return False
+        return has_yes and has_allow
     except Exception:
+        return None
+
+
+def check_firewall_rules(http_port: int = 8765, discovery_port: int = 8766) -> tuple[bool, str]:
+    """Check if SmartPrint inbound firewall rules exist (safe for standard users)."""
+    if os.name != "nt":
+        return True, "OK"
+    tcp_ok = _netsh_rule_allowed(f"SmartPrint Receiver (TCP {http_port})")
+    udp_ok = _netsh_rule_allowed(f"SmartPrint Discovery (UDP {discovery_port})")
+    if tcp_ok is True and udp_ok is True:
+        return True, "Firewall: Allowed"
+    if tcp_ok is None and udp_ok is None:
         return False, "Firewall: Unknown"
+    return False, "Firewall: Blocking Mobile!"
 
 
 def request_firewall_allow(http_port: int = 8765, discovery_port: int = 8766) -> bool:
@@ -413,6 +444,7 @@ def request_firewall_allow(http_port: int = 8765, discovery_port: int = 8766) ->
             exe_esc = str(Path(sys.executable).resolve()).replace("'", "''")
             exe_rule = (
                 f"Get-NetFirewallRule -DisplayName 'smartprintpk App' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; "
+                f"Get-NetFirewallApplicationFilter -Program '{exe_esc}' -ErrorAction SilentlyContinue | Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ $_.Action -eq 'Block' }} | Remove-NetFirewallRule -ErrorAction SilentlyContinue; "
                 f"New-NetFirewallRule -DisplayName 'smartprintpk App' -Direction Inbound -Action Allow -Program '{exe_esc}' -Profile Private,Domain,Public | Out-Null; "
             )
 

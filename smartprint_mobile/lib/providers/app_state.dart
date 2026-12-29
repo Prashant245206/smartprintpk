@@ -171,6 +171,7 @@ class AppState extends ChangeNotifier {
     }
     final candidates = <String>[
       parsed.baseUrl,
+      ...parsed.extraLocalUrls,
       if (parsed.scheme == 'http') 'http://smartprintpk.local:${parsed.port}',
       if (parsed.scheme == 'http') 'http://192.168.137.1:${parsed.port}',
       if (parsed.remoteUrl != null && parsed.remoteUrl!.isNotEmpty) parsed.remoteUrl!,
@@ -242,13 +243,37 @@ class AppState extends ChangeNotifier {
     required String pin,
     String deviceName = 'smartprintpk Mobile',
     String? remoteUrl,
-  }) =>
-      pairWithUrl(
-        baseUrl: 'http://${host.trim()}:$port',
-        pin: pin,
-        deviceName: deviceName,
-        remoteUrl: remoteUrl?.trim().isEmpty == true ? null : remoteUrl?.trim(),
-      );
+  }) async {
+    final cleanHost = host.trim().replaceAll(RegExp(r'/+$'), '');
+    final cleanRemote =
+        (remoteUrl?.trim().isEmpty == true) ? null : remoteUrl?.trim().replaceAll(RegExp(r'/+$'), '');
+
+    String primaryBase = '';
+    if (cleanHost.isNotEmpty) {
+      if (cleanHost.startsWith('http://') || cleanHost.startsWith('https://')) {
+        primaryBase = cleanHost;
+      } else if (cleanHost.contains(':') && !cleanHost.contains('[')) {
+        primaryBase = 'http://$cleanHost';
+      } else {
+        primaryBase = 'http://$cleanHost:$port';
+      }
+    }
+
+    final candidates = <String>[
+      if (primaryBase.isNotEmpty) primaryBase,
+      if (cleanRemote != null && cleanRemote.isNotEmpty) cleanRemote,
+    ];
+    final reachable = candidates.length > 1
+        ? await api.resolveBestPairingUrl(candidates)
+        : (candidates.isNotEmpty ? candidates.first : null);
+
+    return pairWithUrl(
+      baseUrl: reachable ?? (primaryBase.isNotEmpty ? primaryBase : (cleanRemote ?? 'http://192.168.137.1:$port')),
+      pin: pin,
+      deviceName: deviceName,
+      remoteUrl: cleanRemote,
+    );
+  }
 
   Future<void> updateReceiverRemoteUrl(ReceiverDevice device, String remoteUrl) async {
     final cleaned = remoteUrl.trim().replaceAll(RegExp(r'/+$'), '');

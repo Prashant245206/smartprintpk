@@ -85,8 +85,18 @@ class DiscoveryService {
             final parts = addr.address.split('.');
             if (parts.length == 4) {
               targets.add('${parts[0]}.${parts[1]}.${parts[2]}.255');
-              // Also unicast directly to .1 gateway (handles iOS/Android hotspot & USB tethering)
+              // Also unicast directly to .1 gateway (handles Android hotspot & USB tethering)
               targets.add('${parts[0]}.${parts[1]}.${parts[2]}.1');
+              // iPhone Personal Hotspot uses 172.20.10.0/28 (.15 broadcast, peers .2-.14)
+              if (parts[0] == '172' && parts[1] == '20' && parts[2] == '10') {
+                targets.add('172.20.10.15');
+                for (var hostOctet = 2; hostOctet <= 14; hostOctet++) {
+                  final candidate = '172.20.10.$hostOctet';
+                  if (candidate != addr.address) {
+                    targets.add(candidate);
+                  }
+                }
+              }
             }
           }
         }
@@ -170,7 +180,17 @@ class DiscoveryService {
           final parts = addr.address.split('.');
           if (parts.length == 4 && !addr.isLoopback && !addr.address.startsWith('169.254.')) {
             hostsToProbe.add('${parts[0]}.${parts[1]}.${parts[2]}.1');
-            if (hostsToProbe.length >= 4) break;
+            if (parts[0] == '172' && parts[1] == '20' && parts[2] == '10') {
+              // On iOS Personal Hotspot, scan the tiny /28 peer range (excluding iPhone .1 and self)
+              for (var hostOctet = 2; hostOctet <= 14; hostOctet++) {
+                final candidate = '172.20.10.$hostOctet';
+                if (candidate != addr.address) {
+                  hostsToProbe.add(candidate);
+                }
+              }
+            } else if (hostsToProbe.length >= 6) {
+              break;
+            }
           }
         }
         if (hostsToProbe.length >= 4) break;

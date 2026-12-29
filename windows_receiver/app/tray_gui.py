@@ -818,6 +818,9 @@ class MinimalTrayApp:
             base = primary_local
 
         payload = f"{base}/?pin={quote(pin)}"
+        ips = [ip for ip in (routes.get("local_ips") or []) if ip and ip != "127.0.0.1"]
+        if len(ips) > 1:
+            payload += f"&ips={quote(','.join(ips[:4]), safe=',')}"
         if remote_url and remote_url != base:
             payload += f"&remote={quote(remote_url, safe='')}"
         return base, payload

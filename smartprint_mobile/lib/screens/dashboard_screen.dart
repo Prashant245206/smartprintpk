@@ -297,6 +297,48 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       icon: Icons.schedule_rounded,
                     ),
                   ],
+                  if (!state.serverOnline || state.needsRePair) ...[
+                    const SizedBox(height: 10),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const ConnectivityScreen()),
+                      ),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withOpacity(0.22),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: Colors.white24),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              state.needsRePair ? Icons.vpn_key_rounded : Icons.wifi_find_rounded,
+                              color: const Color(0xFFFCD34D),
+                              size: 16,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                state.needsRePair
+                                    ? 'Tap to pair with smartprintpk Windows'
+                                    : (state.discoveredReceivers.isNotEmpty
+                                        ? 'Found ${state.discoveredReceivers.first.serverName} — tap to Pair'
+                                        : (state.lastError ?? 'Not connected — tap to Scan QR or Discover PC')),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(color: Colors.white, fontSize: 11.5),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            const Icon(Icons.chevron_right_rounded, color: Colors.white70, size: 18),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),

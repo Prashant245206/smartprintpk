@@ -9,6 +9,7 @@ class ParsedQrPairing {
   final String scheme;
   final String? pin;
   final String? remoteUrl;
+  final List<String> extraLocalUrls;
 
   const ParsedQrPairing({
     required this.baseUrl,
@@ -17,6 +18,7 @@ class ParsedQrPairing {
     required this.scheme,
     this.pin,
     this.remoteUrl,
+    this.extraLocalUrls = const [],
   });
 
   static ParsedQrPairing? tryParse(String raw) {
@@ -43,6 +45,14 @@ class ParsedQrPairing {
     final remoteUrl = (rawRemote != null && rawRemote.isNotEmpty)
         ? rawRemote.replaceAll(RegExp(r'/+$'), '')
         : (scheme == 'https' ? baseUrl : null);
+    final rawIps = uri.queryParameters['ips']?.trim() ?? '';
+    final extraLocalUrls = <String>[];
+    for (final ip in rawIps.split(',')) {
+      final cleanIp = ip.trim();
+      if (cleanIp.isNotEmpty && cleanIp != uri.host) {
+        extraLocalUrls.add('http://$cleanIp:$port');
+      }
+    }
 
     return ParsedQrPairing(
       baseUrl: baseUrl,
@@ -51,6 +61,7 @@ class ParsedQrPairing {
       scheme: scheme,
       pin: (pin != null && pin.isNotEmpty) ? pin : null,
       remoteUrl: remoteUrl,
+      extraLocalUrls: extraLocalUrls,
     );
   }
 }

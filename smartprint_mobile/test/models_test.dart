@@ -70,13 +70,14 @@ void main() {
     expect(fields['borderless'], 'true');
   });
 
-  test('QrParser parses LAN QR with PIN and fallback remote HTTPS URL', () {
+  test('QrParser parses LAN QR with PIN, extra IPs, and fallback remote HTTPS URL', () {
     final parsed = ParsedQrPairing.tryParse(
-      'http://172.20.10.11:8765/?pin=780605&remote=https%3A%2F%2Fdemo.trycloudflare.com',
+      'http://172.20.10.11:8765/?pin=780605&ips=172.20.10.11,192.168.137.1&remote=https%3A%2F%2Fdemo.trycloudflare.com',
     );
     expect(parsed, isNotNull);
     expect(parsed!.baseUrl, 'http://172.20.10.11:8765');
     expect(parsed.pin, '780605');
+    expect(parsed.extraLocalUrls, ['http://192.168.137.1:8765']);
     expect(parsed.remoteUrl, 'https://demo.trycloudflare.com');
   });
 

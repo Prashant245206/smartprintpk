@@ -69,11 +69,14 @@ def _terminate_stale_instances() -> None:
         import psutil
 
         me = os.getpid()
-        for proc in psutil.process_iter(["pid", "name"]):
+        for proc in psutil.process_iter(["pid", "name", "cmdline"]):
             try:
                 if proc.info["pid"] == me:
                     continue
-                if (proc.info.get("name") or "").lower() == "smartprintpk.exe":
+                pname = (proc.info.get("name") or "").lower()
+                if pname == "smartprintpk.exe":
+                    proc.terminate()
+                elif pname.startswith("cloudflared") and "127.0.0.1:8765" in " ".join(proc.info.get("cmdline") or []):
                     proc.terminate()
             except Exception:
                 pass
